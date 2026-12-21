@@ -20,11 +20,11 @@ Developers, writers, and existing SciTE users who want the familiar, lightweight
 
 ## Product Purpose
 
-**SciTE Community Edition** (`SciTE-plus-plus` / `SciTE++`) brings the classic SciTE experience—backed by original Scintilla, Lexilla, and SciTE configuration/scripting—as a freely downloadable, open-source cross-platform desktop app. Success means fast startup and typing responsiveness alongside measurable SciTE compatibility.
+**SciTE++** (repo: `SciTE-plus-plus`) brings the classic SciTE experience—backed by original Scintilla, Lexilla, and SciTE configuration/scripting—as a freely downloadable, open-source cross-platform desktop app. Success means fast startup and typing responsiveness alongside measurable SciTE compatibility.
 
 ## Positioning
 
-Unlike editors that simulate text editing in JavaScript/WebViews or re-implement SciTE from scratch, SciTE Community Edition embeds the original native Scintilla/Lexilla engines and aims to reuse the original SciTE C++ application layer inside a Tauri 2 shell.
+Unlike editors that simulate text editing in JavaScript/WebViews or re-implement SciTE from scratch, SciTE++ embeds the original native Scintilla/Lexilla engines and reuses the original SciTE C++ application layer (`SciTEBase`) inside a Tauri 2 shell.
 
 ## Operating Context
 
@@ -40,12 +40,12 @@ Unlike editors that simulate text editing in JavaScript/WebViews or re-implement
 - Performance rule: Scintilla owns the document buffer; never route every keystroke or full document contents through React/Rust IPC.
 - No runtime dependencies on Node.js, Python, or dev tools on end-user machines.
 - Explicit exclusions: no Electron, no Monaco/CodeMirror replacement, no hand-rolled syntax highlighting, no AI features in the core editor, no proprietary App Store resources.
-- Open decision (pending Milestone 1 audit): exact SciTE C++ application-layer reuse vs. adaptation boundary and final upstream version manifest.
-- Open decision (pending Milestone 2 prototype): Tauri 2 + Cocoa `NSView` embedding viability for positioning, resizing, focus, keyboard routing, clipboard, and scrolling.
+- Resolved architecture baseline: subclasses upstream SciTE 5.7.0 `SciTEBase` directly behind a narrow C ABI seam (`docs/adr/0003-scitebase-adapter-and-dual-scintilla.md`, `docs/architecture/c-abi-seam.md`) with versions pinned in `upstream-manifest.json` (Scintilla 5.7.0 / Lexilla 5.6.0 / SciTE 5.7.0 / Lua 5.3.4).
+- Resolved prototype baseline: Tauri 2 + native Cocoa `ScintillaView` embedding validated (`prototype/tauri-cocoa-scintilla`, `2e732cd`); production builds must bundle `scintilla/cocoa/res/*.png` cursor assets.
 
 ## Brand Commitments
 
-- **Product name:** SciTE Community Edition (repo: `cooldashing24/SciTE-plus-plus`).
+- **Product name:** SciTE++ (repo: `cooldashing24/SciTE-plus-plus`).
 - **Tagline:** Simple. Fast. Free.
 - **Licensing obligation:** Open source subject to original SciTE, Scintilla, Lexilla, and dependency licenses; permitted use of the SciTE name and branding must be confirmed in Milestone 1 before public release.
 

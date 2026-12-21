@@ -1,4 +1,4 @@
-# SciTE Community Edition
+# SciTE++
 
 Cross-platform desktop implementation of SciTE built around the original Scintilla and Lexilla engines and a Tauri 2 shell, targeting macOS first and Windows/Linux next.
 
@@ -17,7 +17,7 @@ The optional interface mode that adds modern conveniences (such as an optional f
 _Avoid_: Modern mode, pro mode
 
 **Compatibility Suite**:
-The automated test suite comparing SciTE Community Edition behavior (configuration, editing, lexer selection, commands, Lua scripting, find/replace) against upstream SciTE.
+The automated test suite comparing SciTE++ behavior (configuration, editing, lexer selection, commands, Lua scripting, find/replace) against upstream SciTE.
 _Avoid_: Parity checks, smoke tests
 
 **Upstream Version Manifest**:

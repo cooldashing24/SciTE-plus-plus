@@ -1,6 +1,6 @@
 # SciTE Compatibility Suite Specification
 
-Defines the automated verification contract and milestone release bars for **SciTE Community Edition** against the pinned **Upstream Version Manifest** ([upstream-manifest.json](../../upstream-manifest.json)).
+Defines the automated verification contract and milestone release bars for **SciTE++** against the pinned **Upstream Version Manifest** ([upstream-manifest.json](../../upstream-manifest.json)).
 
 > Full SciTE compatibility must **never** be claimed until the v1.0 Release Gate passes with zero unaddressed P0/P1 failures and every intentional divergence recorded in [exceptions.md](./exceptions.md).
 
