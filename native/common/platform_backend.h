@@ -1,0 +1,82 @@
+#ifndef SCITE_COMMON_PLATFORM_BACKEND_H
+#define SCITE_COMMON_PLATFORM_BACKEND_H
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include "editor_api.h"
+
+struct SCNotification;
+struct Worker;
+class SciTEBase;
+
+namespace GUI {
+class ScintillaWindow;
+}
+
+namespace scite_host {
+
+using NotifyFn = void (*)(void *ctx, SCNotification *notification);
+
+/**
+ * Compile-time platform backend seam between SciTEHost (native/common/)
+ * and concrete hosts:
+ *   - native/headless/ (Ticket #11, SCITE_HOST_BACKEND=headless)
+ *   - native/macos/    (Ticket #13, SCITE_HOST_BACKEND=macos)
+ *
+ * Strictly free of Objective-C, AppKit, Win32, and GTK types/headers.
+ */
+class PlatformBackend {
+public:
+  virtual ~PlatformBackend() = default;
+
+  /** Create and bind the dual editor/output Scintilla views. */
+  virtual bool create_views(NotifyFn notify, void *ctx,
+                            GUI::ScintillaWindow &wEditor,
+                            GUI::ScintillaWindow &wOutput) = 0;
+
+  /** Tear down view resources before SciTEBase destruction completes. */
+  virtual void destroy_views() noexcept = 0;
+
+  /** Attach native host views into a platform window handle. */
+  virtual SciteStatus attach(const ScitePlatformWindow *window) = 0;
+
+  /** Detach native host views (unregister observers before removing views). */
+  virtual SciteStatus detach() = 0;
+
+  /** Position/show/hide editor or output pane within host viewport. */
+  virtual SciteStatus set_pane_rect(ScitePane pane, const SciteRect *rect,
+                                    bool visible) = 0;
+
+  /** Move native keyboard focus to the requested pane. */
+  virtual SciteStatus focus_pane(ScitePane pane) = 0;
+
+  /** Marshal a background Worker completion back to the main thread. */
+  virtual void post_on_main_thread(int cmd, Worker *pWorker,
+                                   SciTEBase *owner) = 0;
+
+  /** Return true if the current thread is allowed to call C ABI functions. */
+  virtual bool is_main_thread() const noexcept = 0;
+
+  /** Default SciTE++-owned data directory (never org.scintilla.SciTE). */
+  virtual std::string default_app_data_dir() const = 0;
+
+  /** Optional native open/save dialogs (Ticket #13 overrides on macOS). */
+  virtual SciteStatus open_dialog(SciTEBase *owner) {
+    (void)owner;
+    return SCITE_ERR_UNSUPPORTED;
+  }
+
+  virtual SciteStatus save_dialog(SciTEBase *owner) {
+    (void)owner;
+    return SCITE_ERR_UNSUPPORTED;
+  }
+};
+
+/** Provided by the selected backend library (headless, macos, etc.). */
+std::unique_ptr<PlatformBackend> create_platform_backend();
+
+} // namespace scite_host
+
+#endif

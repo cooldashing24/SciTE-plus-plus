@@ -1,0 +1,174 @@
+#ifndef SCITE_COMMON_SCITE_HOST_H
+#define SCITE_COMMON_SCITE_HOST_H
+
+#include <atomic>
+#include <chrono>
+#include <compare>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+#include "editor_api.h"
+#include "platform_backend.h"
+
+#include "ScintillaTypes.h"
+#include "ScintillaMessages.h"
+#include "ScintillaCall.h"
+#include "Scintilla.h"
+#include "ILexer.h"
+
+#include "GUI.h"
+#include "ScintillaWindow.h"
+#include "StringList.h"
+#include "StringHelpers.h"
+#include "FilePath.h"
+#include "StyleDefinition.h"
+#include "PropSetFile.h"
+#include "StyleWriter.h"
+#include "Extender.h"
+#include "SciTE.h"
+#include "JobQueue.h"
+#include "Cookie.h"
+#include "Worker.h"
+#include "MatchMarker.h"
+#include "EditorConfig.h"
+#include "Searcher.h"
+#include "SciTEBase.h"
+
+namespace scite_host {
+
+/**
+ * Concrete SciTE++ application host subclassing upstream SciTE 5.7.0 SciTEBase.
+ * Strictly free of Objective-C, AppKit, Win32, and GTK headers.
+ */
+class SciTEHostImpl final : public SciTEBase {
+public:
+  SciTEHostImpl(const SciteHostConfig &config,
+                std::unique_ptr<PlatformBackend> backend,
+                Extension *ext = nullptr);
+  ~SciTEHostImpl() override;
+
+  SciTEHostImpl(const SciTEHostImpl &) = delete;
+  SciTEHostImpl &operator=(const SciTEHostImpl &) = delete;
+
+  bool initialise();
+  void set_last_error(const std::string &msg) noexcept;
+  const char *last_error() const noexcept { return last_error_.c_str(); }
+  PlatformBackend &backend() noexcept { return *backend_; }
+  const PlatformBackend &backend() const noexcept { return *backend_; }
+
+  // Public wrappers for C ABI operations (invoked on main thread only)
+  SciteStatus new_buffer();
+  SciteStatus open_path(const char *path_utf8);
+  SciteStatus save();
+  SciteStatus save_as_path(const char *path_utf8);
+  SciteStatus close_buffer(int32_t index);
+  SciteStatus activate_buffer(int32_t index);
+  SciteStatus reload_properties();
+  SciteStatus get_property(const char *key_utf8, char *out_buf, size_t cap,
+                           size_t *out_needed);
+  SciteStatus set_language(const char *language_name);
+  SciteStatus send_message(ScitePane pane, uint32_t msg, uintptr_t wparam,
+                           intptr_t lparam, intptr_t *out_result);
+
+  void emit_tab_list_changed();
+  void emit_active_buffer_changed();
+  void emit_error(SciteStatus code, const char *message) noexcept;
+
+protected:
+  // SciTEBase 46 pure-virtual hooks
+  void TabInsert(int index, const GUI::gui_char *title) override;
+  void TabSelect(int index) override;
+  void RemoveAllTabs() override;
+  void WarnUser(int warnID) override;
+  void GetWindowPosition(int *left, int *top, int *width, int *height,
+                         int *maximize) override;
+  bool OpenDialog(const FilePath &directory,
+                  const GUI::gui_string &filesFilter) override;
+  bool SaveAsDialog() override;
+  void SaveACopy() override;
+  void SaveAsHTML() override;
+  void SaveAsRTF() override;
+  void SaveAsPDF() override;
+  void SaveAsTEX() override;
+  void SaveAsXML() override;
+  FilePath GetDefaultDirectory() override;
+  FilePath GetSciteDefaultHome() override;
+  FilePath GetSciteUserHome() override;
+  void Find() override;
+  MessageBoxChoice WindowMessageBox(GUI::Window &w, const GUI::gui_string &msg,
+                                    MessageBoxStyle style = mbsIconWarning) override;
+  void FindMessageBox(const std::string &msg,
+                      const std::string *findItem = nullptr) override;
+  void FindIncrement() override;
+  void Filter() override;
+  void FindInFiles() override;
+  void Replace() override;
+  void DestroyFindReplace() noexcept override;
+  void GoLineDialog() override;
+  void AbbrevDialog() override;
+  void TabSizeDialog() override;
+  bool ParametersOpen() override;
+  void ParamGrab() override;
+  bool ParametersDialog(bool modal) override;
+  void FindReplace(bool replace) override;
+  void StopExecute() override;
+  void SetFileProperties(PropSetFile &ps) override;
+  void AboutDialog() override;
+  void QuitProgram() override;
+  void SetStatusBarText(const char *s) override;
+  void ShowToolBar() override;
+  void ShowTabBar() override;
+  void ShowStatusBar() override;
+  void ActivateWindow(const char *timestamp) override;
+  void SizeContentWindows() override;
+  void SizeSubWindows() override;
+  void DestroyMenuItem(int menuNumber, int itemID) noexcept override;
+  void CheckAMenuItem(int wIDCheckItem, bool val) override;
+  void EnableAMenuItem(int wIDCheckItem, bool val) override;
+  void AddToPopUp(const char *label, int cmd = 0, bool enabled = true) override;
+  void PostOnMainThread(int cmd, Worker *pWorker) override;
+
+  void Notify(SCNotification *notification) override;
+  void SetMenuItem(int menuNumber, int position, int itemID,
+                   const GUI::gui_char *text,
+                   const GUI::gui_char *mnemonic = nullptr) override;
+
+private:
+  static void scintilla_notify_trampoline(void *ctx,
+                                          SCNotification *notification);
+  void emit_event(const SciteEvent &ev) noexcept;
+  void refresh_homes();
+  bool apply_language_override(const std::string &name);
+  void emit_chrome_visibility();
+
+  std::unique_ptr<PlatformBackend> backend_;
+  SciteEventCallback on_event_ = nullptr;
+  void *user_data_ = nullptr;
+  std::string config_default_home_;
+  std::string config_user_home_;
+  std::string resolved_default_home_;
+  std::string resolved_user_home_;
+  std::string last_error_;
+  std::vector<std::string> tab_titles_;
+  int active_tab_ = 0;
+  bool initialised_ = false;
+  bool quit_requested_ = false;
+};
+
+} // namespace scite_host
+
+struct SciteHost {
+  std::unique_ptr<scite_host::SciTEHostImpl> impl;
+};
+
+#endif

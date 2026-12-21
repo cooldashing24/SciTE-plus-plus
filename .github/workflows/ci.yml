@@ -28,3 +28,9 @@ jobs:
 
       - name: Run pure-C11 ABI header compile check
         run: ./tests/compat/test-abi-headers.sh
+
+      - name: Configure and build headless SciTEHost
+        run: cmake -S native -B build/headless -DCMAKE_BUILD_TYPE=Release -DSCITE_HOST_BACKEND=headless -DSCITE_BUILD_TESTS=ON && cmake --build build/headless --parallel
+
+      - name: Run headless Compatibility Suite driver
+        run: ctest --test-dir build/headless --output-on-failure -V
