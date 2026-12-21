@@ -139,7 +139,85 @@ if(SCITE_HOST_BACKEND STREQUAL "headless")
   set(SCITE_BACKEND_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/headless")
   set(SCITE_BACKEND_DEFS SCITE_HOST_BACKEND_HEADLESS=1)
 elseif(SCITE_HOST_BACKEND STREQUAL "macos")
-  message(FATAL_ERROR "SCITE_HOST_BACKEND=macos is reserved for Ticket #13 (native/macos/).")
+  if(NOT APPLE)
+    message(FATAL_ERROR "SCITE_HOST_BACKEND=macos is only supported on macOS.")
+  endif()
+  enable_language(OBJCXX)
+  set(CMAKE_OBJCXX_STANDARD 20)
+  set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+
+  # Scintilla 5.7.0 Cocoa platform layer (exact source list from Scintilla.xcodeproj)
+  add_library(scintilla_cocoa STATIC
+    "${SCINTILLA_DIR}/cocoa/InfoBar.mm"
+    "${SCINTILLA_DIR}/cocoa/PlatCocoa.mm"
+    "${SCINTILLA_DIR}/cocoa/ScintillaCocoa.mm"
+    "${SCINTILLA_DIR}/cocoa/ScintillaView.mm"
+  )
+  target_include_directories(scintilla_cocoa
+    PUBLIC
+      "${SCINTILLA_DIR}/include"
+      "${SCINTILLA_DIR}/src"
+      "${SCINTILLA_DIR}/cocoa"
+  )
+  target_compile_options(scintilla_cocoa PRIVATE
+    -fobjc-arc
+    -Wno-deprecated-declarations
+  )
+  target_link_libraries(scintilla_cocoa
+    PUBLIC
+      scintilla_core
+      "-framework Cocoa"
+      "-framework QuartzCore"
+      "-framework CoreText"
+      "-framework CoreGraphics"
+  )
+
+  # Stage Scintilla Cocoa cursor/info-bar assets for .app bundle Resources.
+  # ScintillaView.mm (+initialize) and InfoBar.mm load multi-rep .tiff files via
+  # pathForResource:ofType:@"tiff", whereas upstream ships .png + @2x.png pairs.
+  # Combine each pair with tiffutil -cathidpicheck AND copy the raw .png files.
+  set(SCITE_MACOS_RESOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/scintilla_resources" CACHE PATH
+      "Staged Scintilla Cocoa cursor/info-bar resources for macOS .app bundling")
+  set(SCITE_COCOA_RES_SRC "${SCINTILLA_DIR}/cocoa/res")
+  file(MAKE_DIRECTORY "${SCITE_MACOS_RESOURCE_DIR}")
+
+  find_program(SCITE_TIFFUTIL_EXECUTABLE tiffutil)
+  set(SCITE_MACOS_RESOURCE_FILES "")
+  foreach(asset mac_cursor_busy mac_cursor_flipped info_bar_bg)
+    set(png_1x "${SCITE_COCOA_RES_SRC}/${asset}.png")
+    set(png_2x "${SCITE_COCOA_RES_SRC}/${asset}@2x.png")
+    set(out_1x "${SCITE_MACOS_RESOURCE_DIR}/${asset}.png")
+    set(out_2x "${SCITE_MACOS_RESOURCE_DIR}/${asset}@2x.png")
+    set(out_tiff "${SCITE_MACOS_RESOURCE_DIR}/${asset}.tiff")
+
+    add_custom_command(
+      OUTPUT "${out_1x}" "${out_2x}"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${png_1x}" "${out_1x}"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${png_2x}" "${out_2x}"
+      DEPENDS "${png_1x}" "${png_2x}"
+      COMMENT "Copying Scintilla Cocoa PNG resource ${asset}"
+    )
+    list(APPEND SCITE_MACOS_RESOURCE_FILES "${out_1x}" "${out_2x}")
+
+    if(SCITE_TIFFUTIL_EXECUTABLE)
+      add_custom_command(
+        OUTPUT "${out_tiff}"
+        COMMAND "${SCITE_TIFFUTIL_EXECUTABLE}" -cathidpicheck "${png_1x}" "${png_2x}" -out "${out_tiff}"
+        DEPENDS "${png_1x}" "${png_2x}"
+        COMMENT "Generating HiDPI TIFF cursor/resource ${asset}.tiff"
+      )
+      list(APPEND SCITE_MACOS_RESOURCE_FILES "${out_tiff}")
+    endif()
+  endforeach()
+
+  add_custom_target(scite_macos_resources ALL DEPENDS ${SCITE_MACOS_RESOURCE_FILES})
+
+  set(SCITE_BACKEND_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/macos/macos_backend.mm"
+    "${CMAKE_CURRENT_SOURCE_DIR}/macos/macos_gui.mm"
+  )
+  set(SCITE_BACKEND_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/macos")
+  set(SCITE_BACKEND_DEFS SCITE_HOST_BACKEND_MACOS=1)
 else()
   message(FATAL_ERROR "Unknown SCITE_HOST_BACKEND: ${SCITE_HOST_BACKEND}")
 endif()
@@ -155,8 +233,15 @@ target_include_directories(scite_host
     "${SCITE_BACKEND_INCLUDE}"
 )
 target_compile_definitions(scite_host PRIVATE ${SCITE_BACKEND_DEFS})
-target_compile_options(scite_host PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(scite_host PRIVATE
+  -Wall -Wextra -Wpedantic
+  $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>
+)
 target_link_libraries(scite_host PUBLIC scite_core)
+if(SCITE_HOST_BACKEND STREQUAL "macos")
+  add_dependencies(scite_host scite_macos_resources)
+  target_link_libraries(scite_host PUBLIC scintilla_cocoa)
+endif()
 if(UNIX AND NOT APPLE)
   target_link_libraries(scite_host PUBLIC dl pthread)
 endif()
@@ -189,5 +274,36 @@ if(SCITE_BUILD_TESTS AND SCITE_HOST_BACKEND STREQUAL "headless")
   add_test(
     NAME lexilla_all_lexers
     COMMAND scite_lexilla_check
+  )
+endif()
+
+# ---------------------------------------------------------------------------
+# macOS native Cocoa ScintillaView smoke test (.app bundle for cursor loading)
+# ---------------------------------------------------------------------------
+if(SCITE_BUILD_TESTS AND SCITE_HOST_BACKEND STREQUAL "macos")
+  enable_testing()
+  add_executable(scite_macos_host_smoke MACOSX_BUNDLE
+    "${SCITE_REPO_ROOT}/tests/compat/macos_host_smoke.mm"
+  )
+  set_source_files_properties(${SCITE_MACOS_RESOURCE_FILES} PROPERTIES
+    MACOSX_PACKAGE_LOCATION "Resources"
+  )
+  target_sources(scite_macos_host_smoke PRIVATE ${SCITE_MACOS_RESOURCE_FILES})
+  add_dependencies(scite_macos_host_smoke scite_macos_resources)
+  target_include_directories(scite_macos_host_smoke PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/common"
+    "${SCINTILLA_DIR}/include"
+    "${SCINTILLA_DIR}/cocoa"
+    "${LEXILLA_DIR}/include"
+  )
+  target_compile_options(scite_macos_host_smoke PRIVATE -fobjc-arc -Wall -Wextra -Werror)
+  target_link_libraries(scite_macos_host_smoke PRIVATE scite_host)
+
+  add_test(
+    NAME macos_host_smoke
+    COMMAND "$<TARGET_FILE:scite_macos_host_smoke>" "${SCITE_DIR}/src"
+  )
+  set_tests_properties(macos_host_smoke PROPERTIES
+    FAIL_REGULAR_EXPRESSION "Wait cursor is invalid|Reverse arrow cursor is invalid|Background image for info bar is invalid"
   )
 endif()
