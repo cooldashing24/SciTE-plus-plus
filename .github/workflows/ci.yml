@@ -34,3 +34,33 @@ jobs:
 
       - name: Run headless Compatibility Suite driver
         run: ctest --test-dir build/headless --output-on-failure -V
+
+      - name: Configure and build macOS SciTEHost
+        run: cmake -S native -B build/macos -DCMAKE_BUILD_TYPE=Release -DSCITE_HOST_BACKEND=macos -DSCITE_BUILD_TESTS=ON && cmake --build build/macos --parallel
+
+      - name: Run macOS host smoke test
+        run: ctest --test-dir build/macos --output-on-failure -V
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and build frontend
+        run: pnpm exec tsc --noEmit && pnpm build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test

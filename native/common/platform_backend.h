@@ -18,6 +18,7 @@ class ScintillaWindow;
 namespace scite_host {
 
 using NotifyFn = void (*)(void *ctx, SCNotification *notification);
+using FocusChangedFn = void (*)(void *ctx, ScitePane pane);
 
 /**
  * Compile-time platform backend seam between SciTEHost (native/common/)
@@ -61,6 +62,12 @@ public:
 
   /** Default SciTE++-owned data directory (never org.scintilla.SciTE). */
   virtual std::string default_app_data_dir() const = 0;
+
+  /** Optional callback for native keyboard focus transitions between panes. */
+  virtual void set_focus_callback(FocusChangedFn fn, void *ctx) {
+    (void)fn;
+    (void)ctx;
+  }
 
   /** Optional native open/save dialogs (Ticket #13 overrides on macOS). */
   virtual SciteStatus open_dialog(SciTEBase *owner) {

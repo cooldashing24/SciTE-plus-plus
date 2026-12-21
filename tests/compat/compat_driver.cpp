@@ -93,6 +93,9 @@ struct OwnedEventLog {
   size_t dirty_events = 0;
   bool last_dirty = false;
 
+  size_t cursor_events = 0;
+  SciteCursorStatusPayload last_cursor{};
+
   size_t error_events = 0;
   SciteStatus last_error_code = SCITE_OK;
   std::string last_error_msg;
@@ -137,6 +140,10 @@ struct OwnedEventLog {
     case SCITE_EV_DIRTY_CHANGED:
       ++self->dirty_events;
       self->last_dirty = ev->data.dirty_changed.dirty;
+      break;
+    case SCITE_EV_CURSOR_STATUS:
+      ++self->cursor_events;
+      self->last_cursor = ev->data.cursor_status;
       break;
     case SCITE_EV_ERROR:
       ++self->error_events;
@@ -763,6 +770,27 @@ void test_slice_6_replace_text(const char *scite_props_dir) {
   CHECK(count == 0);
   CHECK(get_editor_text(host) == "baz Foo foo");
 
+  // Single replace with in_selection=true returns SCITE_ERR_UNSUPPORTED
+  p = {};
+  p.find_text = "foo";
+  p.replace_text = "QUX";
+  p.replace_all = false;
+  p.in_selection = true;
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_ERR_UNSUPPORTED);
+
+  // Single replace with search_up=true replaces occurrence before caret
+  set_editor_text_and_colourise(host, "one two one end");
+  set_sel(host, 15, 15);
+  p = {};
+  p.find_text = "one";
+  p.replace_text = "ONE";
+  p.search_up = true;
+  p.wrap_around = false;
+  p.replace_all = false;
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 1);
+  CHECK(get_editor_text(host) == "one two ONE end");
+
   // Replace-all with nullptr replace_text deletes matches
   set_editor_text_and_colourise(host, "a-b-c-");
   set_sel(host, 0, 0);
@@ -929,6 +957,18 @@ void test_slice_7_session_round_trip(const char *scite_props_dir) {
               host, (work_dir / "no_such_dir" / "bad.session").string().c_str()) ==
           SCITE_ERR_IO);
 
+    // Existing read-only session file returns SCITE_ERR_IO and stays intact
+    const fs::path ro_session = work_dir / "readonly.session";
+    write_file(ro_session, "original-session-content\n");
+    fs::permissions(ro_session,
+                    fs::perms::owner_read | fs::perms::group_read |
+                        fs::perms::others_read,
+                    fs::perm_options::replace);
+    CHECK(scite_host_save_session(host, ro_session.string().c_str()) ==
+          SCITE_ERR_IO);
+    CHECK(read_file(ro_session) == "original-session-content\n");
+    fs::permissions(ro_session, fs::perms::owner_write, fs::perm_options::add);
+
     SciteStatus bg_save = SCITE_OK;
     SciteStatus bg_load = SCITE_OK;
     std::thread worker([&]() {
@@ -1013,6 +1053,33 @@ void test_slice_7_session_round_trip(const char *scite_props_dir) {
   }
 }
 
+void test_slice_8_cursor_status_events(const char *scite_props_dir) {
+  std::cout << "[Slice 8] SCITE_EV_CURSOR_STATUS emission on UpdateUI\n";
+
+  OwnedEventLog log;
+  SciteHost *host = nullptr;
+  SciteHostConfig cfg =
+      make_config(scite_props_dir, nullptr, &OwnedEventLog::callback, &log);
+  CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+  const std::string doc = "line1\nline2 abc\nline3\n";
+  set_editor_text_and_colourise(host, doc);
+  // Wait > 60ms so the subsequent cursor change is not coalesced.
+  std::this_thread::sleep_for(std::chrono::milliseconds(75));
+  const size_t before = log.cursor_events;
+  const intptr_t target = static_cast<intptr_t>(doc.find("abc"));
+  set_sel(host, target, target + 3);
+
+  CHECK(log.cursor_events > before);
+  CHECK(log.last_cursor.line == 2);
+  // "line2 " is 6 chars; caret is at end of "abc" (offset 9 -> 1-based col 10).
+  CHECK(log.last_cursor.column == 10);
+  CHECK(log.last_cursor.sel_chars == 3);
+  CHECK(log.last_cursor.sel_lines == 1);
+
+  scite_host_destroy(host);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1026,6 +1093,7 @@ int main(int argc, char **argv) {
     test_slice_5_find_text(scite_props_dir);
     test_slice_6_replace_text(scite_props_dir);
     test_slice_7_session_round_trip(scite_props_dir);
+    test_slice_8_cursor_status_events(scite_props_dir);
   } else {
     std::cerr << "FAIL: missing scite/src properties directory argument\n";
     ++g_failures;

@@ -49,12 +49,14 @@ const INITIAL_CHROME: ChromeVisibility = {
 function pushPaneRect(pane: "editor" | "output", rect: PaneRect): void {
   void invoke("set_pane_rect", {
     pane,
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
-    viewportW: rect.viewportW,
-    viewportH: rect.viewportH,
+    rect: {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      viewportW: rect.viewportW,
+      viewportH: rect.viewportH,
+    },
     visible: rect.visible,
   }).catch(() => {
     // Host reports errors through structured events once attached.

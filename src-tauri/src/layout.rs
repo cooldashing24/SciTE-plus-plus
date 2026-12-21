@@ -1,6 +1,18 @@
 //! Pane rect validation and parsing for `set_pane_rect` / `focus_pane`.
 
 use crate::ffi::{ScitePane, SciteRect};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub viewport_w: f64,
+    pub viewport_h: f64,
+}
 
 pub fn parse_pane(name: &str) -> Result<ScitePane, String> {
     match name {

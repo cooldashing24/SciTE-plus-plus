@@ -119,6 +119,7 @@ private:
   bool mouse_capture_ = false;
   bool has_focus_ = false;
   bool visible_ = true;
+  bool in_update_ui_ = false;
   std::string clipboard_;
   Scintilla::Internal::PRectangle client_rect_{0.0, 0.0, 800.0, 600.0};
 };

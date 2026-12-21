@@ -148,19 +148,89 @@ void SciTEHostImpl::emit_event(const SciteEvent &ev) noexcept {
   }
 }
 
-void SciTEHostImpl::emit_error(SciteStatus code, const char *message) noexcept {
+SciteEvent SciTEHostImpl::make_event(SciteEventKind kind) noexcept {
   SciteEvent ev{};
   ev.struct_size = sizeof(SciteEvent);
-  ev.kind = SCITE_EV_ERROR;
+  ev.kind = kind;
+  return ev;
+}
+
+void SciTEHostImpl::emit_error(SciteStatus code, const char *message) noexcept {
+  SciteEvent ev = make_event(SCITE_EV_ERROR);
   ev.data.error.code = code;
   ev.data.error.message = message ? message : "";
   emit_event(ev);
 }
 
+void SciTEHostImpl::emit_focus_changed(ScitePane pane) noexcept {
+  SciteEvent ev = make_event(SCITE_EV_FOCUS_CHANGED);
+  ev.data.focused_pane = pane;
+  emit_event(ev);
+}
+
+void SciTEHostImpl::focus_changed_trampoline(void *ctx,
+                                             ScitePane pane) noexcept {
+  auto *self = static_cast<SciTEHostImpl *>(ctx);
+  if (!self) {
+    return;
+  }
+  try {
+    self->emit_focus_changed(pane);
+  } catch (...) {
+  }
+}
+
+void SciTEHostImpl::maybe_emit_cursor_status() noexcept {
+  if (!wEditor.CanCall()) {
+    return;
+  }
+  try {
+    const SA::Position pos = wEditor.CurrentPos();
+    const SA::Line line0 = wEditor.LineFromPosition(pos);
+    const SA::Position col0 = wEditor.Column(pos);
+    const SA::Span sel = wEditor.SelectionSpan();
+    const int64_t sel_chars =
+        sel.Length() > 0 ? wEditor.CountCharacters(sel.start, sel.end) : 0;
+    const int64_t sel_lines =
+        sel.Length() > 0
+            ? (wEditor.LineFromPosition(sel.end) -
+               wEditor.LineFromPosition(sel.start) + 1)
+            : 0;
+
+    const SciteCursorStatusPayload cur{
+        line0 + 1,
+        col0 + 1,
+        sel_chars,
+        sel_lines,
+    };
+
+    if (has_last_cursor_ &&
+        cur.line == last_cursor_.line &&
+        cur.column == last_cursor_.column &&
+        cur.sel_chars == last_cursor_.sel_chars &&
+        cur.sel_lines == last_cursor_.sel_lines) {
+      return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (has_last_cursor_ &&
+        (now - last_cursor_emit_) < std::chrono::milliseconds(60)) {
+      return;
+    }
+
+    has_last_cursor_ = true;
+    last_cursor_ = cur;
+    last_cursor_emit_ = now;
+
+    SciteEvent ev = make_event(SCITE_EV_CURSOR_STATUS);
+    ev.data.cursor_status = cur;
+    emit_event(ev);
+  } catch (...) {
+  }
+}
+
 void SciTEHostImpl::emit_chrome_visibility() {
-  SciteEvent ev{};
-  ev.struct_size = sizeof(SciteEvent);
-  ev.kind = SCITE_EV_CHROME_VISIBILITY;
+  SciteEvent ev = make_event(SCITE_EV_CHROME_VISIBILITY);
   ev.data.chrome_visibility.show_toolbar = tbVisible;
   ev.data.chrome_visibility.show_tabbar = tabVisible;
   ev.data.chrome_visibility.show_statusbar = sbVisible;
@@ -197,9 +267,7 @@ void SciTEHostImpl::emit_tab_list_changed() {
     items.push_back(info);
   }
 
-  SciteEvent ev{};
-  ev.struct_size = sizeof(SciteEvent);
-  ev.kind = SCITE_EV_TAB_LIST_CHANGED;
+  SciteEvent ev = make_event(SCITE_EV_TAB_LIST_CHANGED);
   ev.data.tab_list.items = items.empty() ? nullptr : items.data();
   ev.data.tab_list.count = items.size();
   ev.data.tab_list.active_index = buffers.Current();
@@ -221,9 +289,7 @@ void SciTEHostImpl::emit_active_buffer_changed() {
       : "UTF-8";
   const SA::EndOfLine eol = wEditor.CanCall() ? wEditor.EOLMode() : SA::EndOfLine::Lf;
 
-  SciteEvent ev{};
-  ev.struct_size = sizeof(SciteEvent);
-  ev.kind = SCITE_EV_ACTIVE_BUFFER_CHANGED;
+  SciteEvent ev = make_event(SCITE_EV_ACTIVE_BUFFER_CHANGED);
   ev.data.active_buffer.index = buffers.Current();
   ev.data.active_buffer.file_path = path.c_str();
   ev.data.active_buffer.title = title.c_str();
@@ -250,6 +316,7 @@ bool SciTEHostImpl::initialise() {
   // Register statically linked Lexilla 5.6.0 (all 125 lexers).
   Lexilla::SetDefault(CreateLexer);
 
+  backend_->set_focus_callback(&SciTEHostImpl::focus_changed_trampoline, this);
   if (!backend_->create_views(&SciTEHostImpl::scintilla_notify_trampoline, this,
                               wEditor, wOutput)) {
     set_last_error("failed to create dual Scintilla views");
@@ -289,8 +356,12 @@ bool SciTEHostImpl::initialise() {
 void SciTEHostImpl::scintilla_notify_trampoline(void *ctx,
                                                 SCNotification *notification) {
   auto *self = static_cast<SciTEHostImpl *>(ctx);
-  if (self && notification) {
+  if (!self || !notification) {
+    return;
+  }
+  try {
     self->Notify(notification);
+  } catch (...) {
   }
 }
 
@@ -299,13 +370,16 @@ void SciTEHostImpl::Notify(SCNotification *notification) {
   SciTEBase::Notify(notification);
   if (const Buffer *buf = CurrentBufferConst()) {
     if (buf->isDirty != was_dirty) {
-      SciteEvent ev{};
-      ev.struct_size = sizeof(SciteEvent);
-      ev.kind = SCITE_EV_DIRTY_CHANGED;
+      SciteEvent ev = make_event(SCITE_EV_DIRTY_CHANGED);
       ev.data.dirty_changed.index = buffers.Current();
       ev.data.dirty_changed.dirty = buf->isDirty;
       emit_event(ev);
     }
+  }
+  if (notification && notification->nmhdr.idFrom == IDM_SRCWIN &&
+      notification->nmhdr.code == SCN_UPDATEUI &&
+      (notification->updated & (SC_UPDATE_SELECTION | SC_UPDATE_CONTENT)) != 0) {
+    maybe_emit_cursor_status();
   }
 }
 
@@ -381,7 +455,7 @@ SciteStatus SciTEHostImpl::save_as_path(const char *path_utf8) {
 }
 
 SciteStatus SciTEHostImpl::close_buffer(int32_t index) {
-  if (index < 0 || index >= buffers.length) {
+  if (index < 0 || index >= buffers.lengthVisible) {
     set_last_error("buffer index out of range");
     return SCITE_ERR_INVALID_ARG;
   }
@@ -585,7 +659,9 @@ SA::Position SciTEHostImpl::find_next_word_start(bool reverse_direction) {
     const SA::Span range_all = reverse_direction ? SA::Span(length_doc, 0)
                                                  : SA::Span(0, length_doc);
     pos_find = FindInTarget(find_target, range_all, false);
-    WarnUser(warnFindWrapped);
+    if (pos_find >= 0) {
+      WarnUser(warnFindWrapped);
+    }
   }
   if (pos_find < 0) {
     havefound = false;
@@ -645,13 +721,20 @@ SciteStatus SciTEHostImpl::replace_text(const SciteFindParams *params,
     return SCITE_OK;
   }
 
+  if (params->in_selection && !params->replace_all) {
+    set_last_error("in_selection is only supported when replace_all is true");
+    return SCITE_ERR_UNSUPPORTED;
+  }
+
   // Single replace via upstream SciTEBase::ReplaceOnce.
   // Always re-verify the match against the supplied params so a stale
   // selection/havefound from an earlier search cannot be overwritten.
   havefound = false;
   const SA::Span range_sel = wEditor.SelectionSpan();
-  SetSelection(range_sel.start, range_sel.start);
-  const SA::Position pos = FindNext(false, false);
+  const SA::Position collapse_pos =
+      params->search_up ? range_sel.end : range_sel.start;
+  SetSelection(collapse_pos, collapse_pos);
+  const SA::Position pos = FindNext(params->search_up, false);
   if (pos >= 0 && havefound) {
     ReplaceOnce(false);
     if (out_count) {
@@ -672,6 +755,14 @@ SciteStatus SciTEHostImpl::save_session(const char *path_utf8) {
     set_last_error(std::string("session directory does not exist: ") +
                    parent.AsUTF8());
     return SCITE_ERR_IO;
+  }
+  if (session_path.Exists()) {
+    FILE *probe = std::fopen(path_utf8, "r+b");
+    if (!probe) {
+      set_last_error(std::string("session file is not writable: ") + path_utf8);
+      return SCITE_ERR_IO;
+    }
+    std::fclose(probe);
   }
   SaveSessionFile(session_path.AsInternal());
   if (!session_path.Exists()) {
@@ -702,19 +793,11 @@ SciteStatus SciTEHostImpl::load_session(const char *path_utf8) {
 // SciTEBase pure-virtual hooks
 // ---------------------------------------------------------------------------
 
-void SciTEHostImpl::TabInsert(int index, const GUI::gui_char *title) {
-  if (index < 0) {
-    return;
-  }
-  if (static_cast<size_t>(index) > tab_titles_.size()) {
-    tab_titles_.resize(static_cast<size_t>(index));
-  }
-  tab_titles_.insert(tab_titles_.begin() + index, title ? title : "");
-}
+void SciTEHostImpl::TabInsert(int, const GUI::gui_char *) {}
 
-void SciTEHostImpl::TabSelect(int index) { active_tab_ = index; }
+void SciTEHostImpl::TabSelect(int) {}
 
-void SciTEHostImpl::RemoveAllTabs() { tab_titles_.clear(); }
+void SciTEHostImpl::RemoveAllTabs() {}
 
 void SciTEHostImpl::WarnUser(int) {}
 
@@ -728,10 +811,12 @@ void SciTEHostImpl::GetWindowPosition(int *left, int *top, int *width,
 }
 
 bool SciTEHostImpl::OpenDialog(const FilePath &, const GUI::gui_string &) {
-  return false;
+  return backend_ && backend_->open_dialog(this) == SCITE_OK;
 }
 
-bool SciTEHostImpl::SaveAsDialog() { return false; }
+bool SciTEHostImpl::SaveAsDialog() {
+  return backend_ && backend_->save_dialog(this) == SCITE_OK;
+}
 void SciTEHostImpl::SaveACopy() {}
 void SciTEHostImpl::SaveAsHTML() {}
 void SciTEHostImpl::SaveAsRTF() {}
@@ -779,12 +864,10 @@ void SciTEHostImpl::SetFileProperties(PropSetFile &) {}
 
 void SciTEHostImpl::AboutDialog() {}
 
-void SciTEHostImpl::QuitProgram() { quit_requested_ = true; }
+void SciTEHostImpl::QuitProgram() {}
 
 void SciTEHostImpl::SetStatusBarText(const char *s) {
-  SciteEvent ev{};
-  ev.struct_size = sizeof(SciteEvent);
-  ev.kind = SCITE_EV_STATUS_TEXT;
+  SciteEvent ev = make_event(SCITE_EV_STATUS_TEXT);
   ev.data.status_text = s ? s : "";
   emit_event(ev);
 }
@@ -800,9 +883,7 @@ void SciTEHostImpl::SetMenuItem(int, int, int, const GUI::gui_char *,
                                 const GUI::gui_char *) {}
 
 void SciTEHostImpl::DestroyMenuItem(int, int itemID) noexcept {
-  SciteEvent ev{};
-  ev.struct_size = sizeof(SciteEvent);
-  ev.kind = SCITE_EV_MENU_STATE_CHANGED;
+  SciteEvent ev = make_event(SCITE_EV_MENU_STATE_CHANGED);
   ev.data.menu_state.menu_id = itemID;
   ev.data.menu_state.checked = false;
   ev.data.menu_state.enabled = false;
@@ -811,9 +892,7 @@ void SciTEHostImpl::DestroyMenuItem(int, int itemID) noexcept {
 }
 
 void SciTEHostImpl::CheckAMenuItem(int wIDCheckItem, bool val) {
-  SciteEvent ev{};
-  ev.struct_size = sizeof(SciteEvent);
-  ev.kind = SCITE_EV_MENU_STATE_CHANGED;
+  SciteEvent ev = make_event(SCITE_EV_MENU_STATE_CHANGED);
   ev.data.menu_state.menu_id = wIDCheckItem;
   ev.data.menu_state.checked = val;
   ev.data.menu_state.enabled = true;
@@ -822,9 +901,7 @@ void SciTEHostImpl::CheckAMenuItem(int wIDCheckItem, bool val) {
 }
 
 void SciTEHostImpl::EnableAMenuItem(int wIDCheckItem, bool val) {
-  SciteEvent ev{};
-  ev.struct_size = sizeof(SciteEvent);
-  ev.kind = SCITE_EV_MENU_STATE_CHANGED;
+  SciteEvent ev = make_event(SCITE_EV_MENU_STATE_CHANGED);
   ev.data.menu_state.menu_id = wIDCheckItem;
   ev.data.menu_state.checked = false;
   ev.data.menu_state.enabled = val;

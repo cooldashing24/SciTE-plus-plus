@@ -219,7 +219,9 @@ pub unsafe fn copy_scite_event(event: *const SciteEvent) -> Option<OwnedSciteEve
         return None;
     }
 
-    Some(match ev.kind {
+    let kind = SciteEventKind::try_from(ev.kind).ok()?;
+
+    Some(match kind {
         SciteEventKind::TabListChanged => {
             let payload = ev.data.tab_list;
             let mut items = Vec::new();
@@ -274,7 +276,10 @@ pub unsafe fn copy_scite_event(event: *const SciteEvent) -> Option<OwnedSciteEve
                 sel_lines: p.sel_lines,
             })
         }
-        SciteEventKind::FocusChanged => OwnedSciteEvent::FocusChanged(ev.data.focused_pane.into()),
+        SciteEventKind::FocusChanged => {
+            let pane = ScitePane::try_from(ev.data.focused_pane).unwrap_or(ScitePane::None);
+            OwnedSciteEvent::FocusChanged(pane.into())
+        }
         SciteEventKind::ChromeVisibility => {
             let p = ev.data.chrome_visibility;
             OwnedSciteEvent::ChromeVisibility(ChromeVisibility {
@@ -294,7 +299,7 @@ pub unsafe fn copy_scite_event(event: *const SciteEvent) -> Option<OwnedSciteEve
                 removed: p.removed,
             })
         }
-        SciteEventKind::OpenChildDialog => OwnedSciteEvent::OpenChildDialog(ev.data.dialog as i32),
+        SciteEventKind::OpenChildDialog => OwnedSciteEvent::OpenChildDialog(ev.data.dialog),
         SciteEventKind::JobStateChanged => {
             let p = ev.data.job_state;
             OwnedSciteEvent::JobStateChanged(JobState {
@@ -305,7 +310,7 @@ pub unsafe fn copy_scite_event(event: *const SciteEvent) -> Option<OwnedSciteEve
         SciteEventKind::Error => {
             let p = ev.data.error;
             OwnedSciteEvent::Error(HostError {
-                code: p.code as i32,
+                code: p.code,
                 message: copy_cstr(p.message),
             })
         }
@@ -323,17 +328,36 @@ mod tests {
     use std::ffi::CString;
 
     #[test]
-    fn rejects_null_and_mismatched_struct_size() {
+    fn rejects_null_mismatched_struct_size_and_unknown_discriminants() {
         unsafe {
             assert_eq!(copy_scite_event(std::ptr::null()), None);
             let bad = SciteEvent {
                 struct_size: 4,
-                kind: SciteEventKind::StatusText,
+                kind: SciteEventKind::StatusText as i32,
                 data: SciteEventData {
                     status_text: std::ptr::null(),
                 },
             };
             assert_eq!(copy_scite_event(&bad), None);
+
+            let unknown_kind = SciteEvent {
+                struct_size: size_of::<SciteEvent>() as u32,
+                kind: 999,
+                data: SciteEventData {
+                    status_text: std::ptr::null(),
+                },
+            };
+            assert_eq!(copy_scite_event(&unknown_kind), None);
+
+            let unknown_pane = SciteEvent {
+                struct_size: size_of::<SciteEvent>() as u32,
+                kind: SciteEventKind::FocusChanged as i32,
+                data: SciteEventData { focused_pane: 999 },
+            };
+            assert_eq!(
+                copy_scite_event(&unknown_pane),
+                Some(OwnedSciteEvent::FocusChanged(PaneKind::None))
+            );
         }
     }
 
@@ -350,7 +374,7 @@ mod tests {
         };
         let ev = SciteEvent {
             struct_size: size_of::<SciteEvent>() as u32,
-            kind: SciteEventKind::TabListChanged,
+            kind: SciteEventKind::TabListChanged as i32,
             data: SciteEventData {
                 tab_list: SciteTabListPayload {
                     items: &item,
@@ -387,7 +411,7 @@ mod tests {
         let enc = CString::new("UTF-8").unwrap();
         let ev = SciteEvent {
             struct_size: size_of::<SciteEvent>() as u32,
-            kind: SciteEventKind::ActiveBufferChanged,
+            kind: SciteEventKind::ActiveBufferChanged as i32,
             data: SciteEventData {
                 active_buffer: SciteActiveBufferPayload {
                     index: 1,
@@ -455,7 +479,7 @@ mod tests {
 
         let dirty_ev = SciteEvent {
             struct_size: size_of::<SciteEvent>() as u32,
-            kind: SciteEventKind::DirtyChanged,
+            kind: SciteEventKind::DirtyChanged as i32,
             data: SciteEventData {
                 dirty_changed: SciteDirtyChangedPayload {
                     index: 0,
@@ -469,7 +493,7 @@ mod tests {
 
         let cursor_ev = SciteEvent {
             struct_size: size_of::<SciteEvent>() as u32,
-            kind: SciteEventKind::CursorStatus,
+            kind: SciteEventKind::CursorStatus as i32,
             data: SciteEventData {
                 cursor_status: SciteCursorStatusPayload {
                     line: 3,
@@ -485,7 +509,7 @@ mod tests {
 
         let chrome_ev = SciteEvent {
             struct_size: size_of::<SciteEvent>() as u32,
-            kind: SciteEventKind::ChromeVisibility,
+            kind: SciteEventKind::ChromeVisibility as i32,
             data: SciteEventData {
                 chrome_visibility: SciteChromeVisibilityPayload {
                     show_toolbar: true,
@@ -502,10 +526,10 @@ mod tests {
         let err_msg = CString::new("open failed").unwrap();
         let err_ev = SciteEvent {
             struct_size: size_of::<SciteEvent>() as u32,
-            kind: SciteEventKind::Error,
+            kind: SciteEventKind::Error as i32,
             data: SciteEventData {
                 error: SciteErrorPayload {
-                    code: SciteStatus::ErrIo,
+                    code: SciteStatus::ErrIo as i32,
                     message: err_msg.as_ptr(),
                 },
             },

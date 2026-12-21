@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
+if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version")
+endif()
 project(scite_plus_plus_native LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
@@ -182,6 +185,9 @@ elseif(SCITE_HOST_BACKEND STREQUAL "macos")
   file(MAKE_DIRECTORY "${SCITE_MACOS_RESOURCE_DIR}")
 
   find_program(SCITE_TIFFUTIL_EXECUTABLE tiffutil)
+  if(NOT SCITE_TIFFUTIL_EXECUTABLE)
+    message(FATAL_ERROR "tiffutil is required on macOS to build HiDPI Scintilla cursor/info-bar TIFF resources.")
+  endif()
   set(SCITE_MACOS_RESOURCE_FILES "")
   foreach(asset mac_cursor_busy mac_cursor_flipped info_bar_bg)
     set(png_1x "${SCITE_COCOA_RES_SRC}/${asset}.png")
@@ -199,15 +205,13 @@ elseif(SCITE_HOST_BACKEND STREQUAL "macos")
     )
     list(APPEND SCITE_MACOS_RESOURCE_FILES "${out_1x}" "${out_2x}")
 
-    if(SCITE_TIFFUTIL_EXECUTABLE)
-      add_custom_command(
-        OUTPUT "${out_tiff}"
-        COMMAND "${SCITE_TIFFUTIL_EXECUTABLE}" -cathidpicheck "${png_1x}" "${png_2x}" -out "${out_tiff}"
-        DEPENDS "${png_1x}" "${png_2x}"
-        COMMENT "Generating HiDPI TIFF cursor/resource ${asset}.tiff"
-      )
-      list(APPEND SCITE_MACOS_RESOURCE_FILES "${out_tiff}")
-    endif()
+    add_custom_command(
+      OUTPUT "${out_tiff}"
+      COMMAND "${SCITE_TIFFUTIL_EXECUTABLE}" -cathidpicheck "${png_1x}" "${png_2x}" -out "${out_tiff}"
+      DEPENDS "${png_1x}" "${png_2x}"
+      COMMENT "Generating HiDPI TIFF cursor/resource ${asset}.tiff"
+    )
+    list(APPEND SCITE_MACOS_RESOURCE_FILES "${out_tiff}")
   endforeach()
 
   add_custom_target(scite_macos_resources ALL DEPENDS ${SCITE_MACOS_RESOURCE_FILES})

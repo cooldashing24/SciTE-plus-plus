@@ -86,6 +86,7 @@ public:
 
   void emit_tab_list_changed();
   void emit_active_buffer_changed();
+  void emit_focus_changed(ScitePane pane) noexcept;
   void emit_error(SciteStatus code, const char *message) noexcept;
 
 protected:
@@ -150,7 +151,10 @@ protected:
 private:
   static void scintilla_notify_trampoline(void *ctx,
                                           SCNotification *notification);
+  static void focus_changed_trampoline(void *ctx, ScitePane pane) noexcept;
+  static SciteEvent make_event(SciteEventKind kind) noexcept;
   void emit_event(const SciteEvent &ev) noexcept;
+  void maybe_emit_cursor_status() noexcept;
   void refresh_homes();
   bool apply_language_override(const std::string &name);
   void apply_find_params(const SciteFindParams &params);
@@ -165,10 +169,10 @@ private:
   std::string resolved_default_home_;
   std::string resolved_user_home_;
   std::string last_error_;
-  std::vector<std::string> tab_titles_;
-  int active_tab_ = 0;
+  bool has_last_cursor_ = false;
+  SciteCursorStatusPayload last_cursor_{};
+  std::chrono::steady_clock::time_point last_cursor_emit_{};
   bool initialised_ = false;
-  bool quit_requested_ = false;
 };
 
 } // namespace scite_host

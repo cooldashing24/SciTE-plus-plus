@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <type_traits>
+
 #include "Scintilla.h"
 
 namespace Scintilla::Internal {
@@ -279,8 +281,18 @@ Scintilla::sptr_t HeadlessScintilla::WndProc(Scintilla::Message iMessage,
     return reinterpret_cast<Scintilla::sptr_t>(&HeadlessScintilla::DirectStatusFunction);
   case Scintilla::Message::GetDirectPointer:
     return reinterpret_cast<Scintilla::sptr_t>(this);
-  default:
-    return ScintillaBase::WndProc(iMessage, wParam, lParam);
+  default: {
+    const Scintilla::sptr_t res = ScintillaBase::WndProc(iMessage, wParam, lParam);
+    if (!in_update_ui_ && needUpdateUI != Scintilla::Update::None) {
+      struct Guard {
+        bool &flag;
+        explicit Guard(bool &f) : flag(f) { flag = true; }
+        ~Guard() { flag = false; }
+      } guard(in_update_ui_);
+      NotifyUpdateUI();
+    }
+    return res;
+  }
   }
 }
 
@@ -311,6 +323,10 @@ void HeadlessScintilla::NotifyParent(Scintilla::NotificationData scn) {
   if (!notify_) {
     return;
   }
+  static_assert(std::is_trivially_copyable_v<SCNotification>,
+                "SCNotification must be trivially copyable");
+  static_assert(std::is_trivially_copyable_v<Scintilla::NotificationData>,
+                "NotificationData must be trivially copyable");
   SCNotification raw{};
   std::memcpy(&raw, &scn, sizeof(raw) < sizeof(scn) ? sizeof(raw) : sizeof(scn));
   raw.nmhdr.hwndFrom = this;
@@ -320,7 +336,11 @@ void HeadlessScintilla::NotifyParent(Scintilla::NotificationData scn) {
 
 void HeadlessScintilla::CopyToClipboard(
     const Scintilla::Internal::SelectionText &selectedText) {
-  clipboard_.assign(selectedText.Data(), selectedText.Length());
+  if (selectedText.Data() && selectedText.Length() > 0) {
+    clipboard_.assign(selectedText.Data(), selectedText.Length());
+  } else {
+    clipboard_.clear();
+  }
 }
 
 void HeadlessScintilla::SetMouseCapture(bool on) { mouse_capture_ = on; }

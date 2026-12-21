@@ -72,7 +72,7 @@ UPSTREAM_MANIFEST="$MANIFEST_1" UPSTREAM_VENDOR_DIR="$VENDOR_1" "$FETCH_SCRIPT" 
 test -f "$VENDOR_1/sample/hello.txt" || fail "unpacked file missing after clean fetch"
 GOT_CONTENT=$(cat "$VENDOR_1/sample/hello.txt")
 test "$GOT_CONTENT" = "hello upstream" || fail "unexpected unpacked content: $GOT_CONTENT"
-test -f "$VENDOR_1/.cache/$ARCHIVE_NAME" || fail "cached archive missing under default .cache"
+test -f "$VENDOR_1/.cache/$GOOD_SHA-$ARCHIVE_NAME" || fail "SHA-keyed cached archive missing under default .cache"
 
 # 2. Repeat run hits cache even when origin archive is gone
 rm -f "$ARCHIVE_PATH"
@@ -83,11 +83,19 @@ UPSTREAM_MANIFEST="$MANIFEST_1" UPSTREAM_VENDOR_DIR="$VENDOR_1" "$FETCH_SCRIPT" 
 CACHE_2="$WORK/cache two++"
 VENDOR_2="$WORK/vendor two++"
 mkdir -p "$CACHE_2"
-cp "$VENDOR_1/.cache/$ARCHIVE_NAME" "$CACHE_2/$ARCHIVE_NAME"
+cp "$VENDOR_1/.cache/$GOOD_SHA-$ARCHIVE_NAME" "$CACHE_2/$GOOD_SHA-$ARCHIVE_NAME"
 
 UPSTREAM_MANIFEST="$MANIFEST_1" UPSTREAM_VENDOR_DIR="$VENDOR_2" UPSTREAM_CACHE_DIR="$CACHE_2" "$FETCH_SCRIPT" \
   || fail "re-unpack from separate cache failed when origin removed"
 test -f "$VENDOR_2/sample/hello.txt" || fail "unpacked file missing after cache re-unpack"
+
+# 3b. Stamp mismatch removes stale files before unpacking
+printf 'stale\n' > "$VENDOR_2/sample/stale.txt"
+printf '0000\n' > "$VENDOR_2/.stamps/sample.sha256"
+UPSTREAM_MANIFEST="$MANIFEST_1" UPSTREAM_VENDOR_DIR="$VENDOR_2" UPSTREAM_CACHE_DIR="$CACHE_2" "$FETCH_SCRIPT" \
+  || fail "clean re-unpack on stamp mismatch failed"
+test ! -e "$VENDOR_2/sample/stale.txt" || fail "stale file should have been removed before re-unpack"
+test -f "$VENDOR_2/sample/hello.txt" || fail "unpacked file missing after stamp-mismatch re-unpack"
 
 # 4. SHA-256 mismatch fails non-zero on fresh download and leaves no unpacked dir / cached bad archive
 tar -czf "$ARCHIVE_PATH" -C "$PKG_SRC" sample
@@ -100,17 +108,17 @@ if UPSTREAM_MANIFEST="$MANIFEST_3" UPSTREAM_VENDOR_DIR="$VENDOR_3" UPSTREAM_CACH
   fail "expected non-zero exit on SHA-256 mismatch during download"
 fi
 test ! -e "$VENDOR_3/sample" || fail "unpacked dir should not exist after checksum mismatch"
-test ! -e "$CACHE_3/$ARCHIVE_NAME" || fail "corrupt downloaded archive should not remain in cache"
+test ! -e "$CACHE_3/$BAD_SHA-$ARCHIVE_NAME" || fail "corrupt downloaded archive should not remain in cache"
 
 # 5. SHA-256 mismatch fails non-zero on corrupted cached archive
 VENDOR_4="$WORK/vendor four++"
 CACHE_4="$WORK/cache four++"
 mkdir -p "$CACHE_4"
-printf 'corrupted bytes\n' > "$CACHE_4/$ARCHIVE_NAME"
+printf 'corrupted bytes\n' > "$CACHE_4/$GOOD_SHA-$ARCHIVE_NAME"
 
 if UPSTREAM_MANIFEST="$MANIFEST_1" UPSTREAM_VENDOR_DIR="$VENDOR_4" UPSTREAM_CACHE_DIR="$CACHE_4" "$FETCH_SCRIPT" >/dev/null 2>&1; then
   fail "expected non-zero exit on corrupted cached archive"
 fi
 test ! -e "$VENDOR_4/sample" || fail "unpacked dir should not exist after cached checksum mismatch"
 
-echo "PASS: test-fetch-upstream.sh (clean fetch, cache hit, cache re-unpack, download mismatch, cache mismatch, paths with spaces and ++)"
+echo "PASS: test-fetch-upstream.sh (clean fetch, cache hit, cache re-unpack, stale cleanup, download mismatch, cache mismatch, paths with spaces and ++)"

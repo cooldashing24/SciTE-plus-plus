@@ -34,6 +34,19 @@ pub enum ScitePane {
     Output = 2,
 }
 
+impl TryFrom<i32> for ScitePane {
+    type Error = i32;
+
+    fn try_from(value: i32) -> Result<Self, i32> {
+        match value {
+            0 => Ok(Self::None),
+            1 => Ok(Self::Editor),
+            2 => Ok(Self::Output),
+            other => Err(other),
+        }
+    }
+}
+
 #[repr(i32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SciteChildDialog {
@@ -160,7 +173,7 @@ pub struct SciteJobStatePayload {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct SciteErrorPayload {
-    pub code: SciteStatus,
+    pub code: i32,
     pub message: *const c_char,
 }
 
@@ -187,6 +200,27 @@ pub enum SciteEventKind {
     Error = 11,
 }
 
+impl TryFrom<i32> for SciteEventKind {
+    type Error = i32;
+
+    fn try_from(value: i32) -> Result<Self, i32> {
+        match value {
+            1 => Ok(Self::TabListChanged),
+            2 => Ok(Self::ActiveBufferChanged),
+            3 => Ok(Self::DirtyChanged),
+            4 => Ok(Self::StatusText),
+            5 => Ok(Self::CursorStatus),
+            6 => Ok(Self::FocusChanged),
+            7 => Ok(Self::ChromeVisibility),
+            8 => Ok(Self::MenuStateChanged),
+            9 => Ok(Self::OpenChildDialog),
+            10 => Ok(Self::JobStateChanged),
+            11 => Ok(Self::Error),
+            other => Err(other),
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union SciteEventData {
@@ -195,10 +229,10 @@ pub union SciteEventData {
     pub dirty_changed: SciteDirtyChangedPayload,
     pub status_text: *const c_char,
     pub cursor_status: SciteCursorStatusPayload,
-    pub focused_pane: ScitePane,
+    pub focused_pane: i32,
     pub chrome_visibility: SciteChromeVisibilityPayload,
     pub menu_state: SciteMenuStatePayload,
-    pub dialog: SciteChildDialog,
+    pub dialog: i32,
     pub job_state: SciteJobStatePayload,
     pub error: SciteErrorPayload,
 }
@@ -207,7 +241,7 @@ pub union SciteEventData {
 #[derive(Copy, Clone)]
 pub struct SciteEvent {
     pub struct_size: u32,
-    pub kind: SciteEventKind,
+    pub kind: i32,
     pub data: SciteEventData,
 }
 

@@ -80,7 +80,7 @@ for name, meta in components.items():
 TAB=$(printf '\t')
 
 while IFS="$TAB" read -r name archive url expected_sha; do
-  cache_file="$CACHE_DIR/$archive"
+  cache_file="$CACHE_DIR/$expected_sha-$archive"
   stamp_file="$STAMP_DIR/$name.sha256"
   component_dir="$VENDOR_DIR/$name"
 
@@ -108,6 +108,7 @@ while IFS="$TAB" read -r name archive url expected_sha; do
   if [ -d "$component_dir" ] && [ -f "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$expected_sha" ]; then
     echo "up-to-date: $name"
   else
+    rm -rf "$component_dir"
     tar -xzf "$cache_file" -C "$VENDOR_DIR"
     printf '%s\n' "$expected_sha" > "$stamp_file"
     echo "unpacked: $name -> $component_dir"

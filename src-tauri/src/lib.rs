@@ -5,7 +5,7 @@ mod layout;
 
 use crate::events::HostSnapshot;
 use crate::host::{call_checked, set_pane_rect_raw, HostManager};
-use crate::layout::{build_scite_rect, parse_pane};
+use crate::layout::{build_scite_rect, parse_pane, PaneRect};
 use std::ffi::CString;
 use std::time::Instant;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -99,23 +99,24 @@ async fn set_language(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 async fn set_pane_rect(
     pane: String,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    viewport_w: f64,
-    viewport_h: f64,
+    rect: PaneRect,
     visible: bool,
     app: AppHandle,
     host: State<'_, HostManager>,
 ) -> Result<(), String> {
     let parsed_pane = parse_pane(&pane)?;
-    let rect = build_scite_rect(x, y, width, height, viewport_w, viewport_h)?;
+    let scite_rect = build_scite_rect(
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        rect.viewport_w,
+        rect.viewport_h,
+    )?;
     host.with_host(&app, move |raw| unsafe {
-        set_pane_rect_raw(raw, parsed_pane, rect, visible)
+        set_pane_rect_raw(raw, parsed_pane, scite_rect, visible)
     })
 }
 
@@ -367,7 +368,21 @@ mod tests {
             );
         }
 
-        // Verify raw FFI send_message is not declared anywhere in src-tauri/src/.
-        assert!(!include_str!("ffi.rs").contains("scite_host_send_message("));
+        // Verify raw FFI send_message is not declared/called anywhere in ffi.rs
+        // (ignoring comments and allowing arbitrary whitespace before '(').
+        for (line_no, line) in include_str!("ffi.rs").lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if let Some(pos) = trimmed.find("scite_host_send_message") {
+                let after = trimmed[pos + "scite_host_send_message".len()..].trim_start();
+                assert!(
+                    !after.starts_with('('),
+                    "forbidden scite_host_send_message call/decl at ffi.rs:{}",
+                    line_no + 1
+                );
+            }
+        }
     }
 }

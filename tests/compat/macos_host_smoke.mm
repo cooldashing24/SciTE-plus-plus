@@ -39,7 +39,9 @@ namespace fs = std::filesystem;
 struct EventLog {
   int tab_list_count = 0;
   int active_buffer_count = 0;
+  int focus_changed_count = 0;
   int error_count = 0;
+  ScitePane last_focused_pane = SCITE_PANE_NONE;
   std::string last_language;
   std::string last_error;
   bool last_dirty = false;
@@ -62,6 +64,10 @@ void on_host_event(const SciteEvent *ev, void *user_data) {
     break;
   case SCITE_EV_DIRTY_CHANGED:
     log->last_dirty = ev->data.dirty_changed.dirty;
+    break;
+  case SCITE_EV_FOCUS_CHANGED:
+    log->focus_changed_count++;
+    log->last_focused_pane = ev->data.focused_pane;
     break;
   case SCITE_EV_ERROR:
     log->error_count++;
@@ -300,29 +306,58 @@ int run_tests(const std::string &scite_props_dir) {
                                  true) == SCITE_OK);
   CHECK(!outputView1.isHidden);
 
-  // Trigger live resize via NSWindow setContentSize: (fires frame-change note)
+  // Trigger live resize via NSWindow setContentSize: (grow)
   const CGFloat new_cw = 1240.0;
   const CGFloat new_ch = 820.0;
   [win1 setContentSize:NSMakeSize(new_cw, new_ch)];
   const CGFloat actual_cw = content1.bounds.size.width;
   const CGFloat actual_ch = content1.bounds.size.height;
   // Saved edge insets: left=10, right=10, top=40, bottom=220 for editor;
-  // output bottom inset = 30, height = 180 (top inset = ch - 210).
+  // output bottom inset = 30, fixed height = 180 (exact 10 px splitter gap).
   const double resized_editor_h = actual_ch - 40.0 - 220.0;
   const double resized_editor_y =
       [content1 isFlipped] ? 40.0 : (actual_ch - 40.0 - resized_editor_h);
+  const double resized_output_y =
+      [content1 isFlipped] ? (actual_ch - 30.0 - 180.0) : 30.0;
   CHECK(approx_eq(editorView1.frame.size.width, actual_cw - 20.0));
   CHECK(approx_eq(editorView1.frame.size.height, resized_editor_h));
   CHECK(approx_eq(editorView1.frame.origin.y, resized_editor_y));
+  CHECK(approx_eq(outputView1.frame.origin.y, resized_output_y));
+  CHECK(approx_eq(outputView1.frame.size.height, 180.0));
+  CHECK(approx_eq(editorView1.frame.size.width, outputView1.frame.size.width));
+  if ([content1 isFlipped]) {
+    CHECK(approx_eq(NSMinY(outputView1.frame) - NSMaxY(editorView1.frame), 10.0));
+  } else {
+    CHECK(approx_eq(NSMinY(editorView1.frame) - NSMaxY(outputView1.frame), 10.0));
+  }
 
-  // 6. Focus switching
+  // Trigger live resize via NSWindow setContentSize: (shrink)
+  [win1 setContentSize:NSMakeSize(900.0, 500.0)];
+  const CGFloat shrunk_cw = content1.bounds.size.width;
+  const CGFloat shrunk_ch = content1.bounds.size.height;
+  const double shrunk_editor_h = shrunk_ch - 40.0 - 220.0;
+  CHECK(approx_eq(editorView1.frame.size.width, shrunk_cw - 20.0));
+  CHECK(approx_eq(editorView1.frame.size.height, shrunk_editor_h));
+  CHECK(approx_eq(outputView1.frame.size.height, 180.0));
+  if ([content1 isFlipped]) {
+    CHECK(approx_eq(NSMinY(outputView1.frame) - NSMaxY(editorView1.frame), 10.0));
+  } else {
+    CHECK(approx_eq(NSMinY(editorView1.frame) - NSMaxY(outputView1.frame), 10.0));
+  }
+
+  // 6. Focus switching + SCITE_EV_FOCUS_CHANGED events
   CHECK(scite_host_focus_pane(host1, SCITE_PANE_NONE) == SCITE_ERR_INVALID_ARG);
   CHECK(scite_host_focus_pane(host1, SCITE_PANE_EDITOR) == SCITE_OK);
   CHECK(win1.firstResponder == [editorView1 content]);
+  CHECK(log1.last_focused_pane == SCITE_PANE_EDITOR);
+  const int focus_before_output = log1.focus_changed_count;
   CHECK(scite_host_focus_pane(host1, SCITE_PANE_OUTPUT) == SCITE_OK);
   CHECK(win1.firstResponder == [outputView1 content]);
+  CHECK(log1.focus_changed_count > focus_before_output);
+  CHECK(log1.last_focused_pane == SCITE_PANE_OUTPUT);
   CHECK(scite_host_focus_pane(host1, SCITE_PANE_EDITOR) == SCITE_OK);
   CHECK(win1.firstResponder == [editorView1 content]);
+  CHECK(log1.last_focused_pane == SCITE_PANE_EDITOR);
 
   // 7. Open / edit / save + Lexilla syntax styling on real Cocoa ScintillaView
   const fs::path src_file = temp_dir / "sample.cpp";

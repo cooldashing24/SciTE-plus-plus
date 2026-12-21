@@ -21,17 +21,31 @@ namespace {
 
 struct PaneLayoutState {
   NSEdgeInsets insets = NSEdgeInsetsMake(0.0, 0.0, 0.0, 0.0);
+  CGFloat fixed_height = 0.0;
+  bool bottom_anchored = false;
   bool has_rect = false;
   bool visible = true;
 };
 
-NSRect compute_pane_frame(NSRect bounds, const NSEdgeInsets &insets,
+NSRect compute_pane_frame(NSRect bounds, const PaneLayoutState &state,
                           bool is_flipped) {
-  const CGFloat w = MAX(0.0, bounds.size.width - insets.left - insets.right);
-  const CGFloat h = MAX(0.0, bounds.size.height - insets.top - insets.bottom);
-  const CGFloat x = insets.left;
-  const CGFloat y =
-      is_flipped ? insets.top : (bounds.size.height - insets.top - h);
+  const CGFloat w =
+      MAX(0.0, bounds.size.width - state.insets.left - state.insets.right);
+  const CGFloat h =
+      state.bottom_anchored
+          ? MAX(0.0, MIN(state.fixed_height,
+                         bounds.size.height - state.insets.bottom))
+          : MAX(0.0,
+                bounds.size.height - state.insets.top - state.insets.bottom);
+  const CGFloat x = state.insets.left;
+  CGFloat y = 0.0;
+  if (state.bottom_anchored) {
+    y = is_flipped ? (bounds.size.height - state.insets.bottom - h)
+                   : state.insets.bottom;
+  } else {
+    y = is_flipped ? state.insets.top
+                   : (bounds.size.height - state.insets.top - h);
+  }
   return NSMakeRect(std::round(x), std::round(y), std::round(w), std::round(h));
 }
 
@@ -56,17 +70,21 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
 @property(nonatomic, weak) NSWindow *window;
 @property(nonatomic, weak) NSView *contentView;
-@property(nonatomic, weak) NSView *webView;
 @property(nonatomic, strong) ScintillaView *editorView;
 @property(nonatomic, strong) ScintillaView *outputView;
 
 @property(nonatomic, assign) scite_host::NotifyFn notifyFn;
 @property(nonatomic, assign) void *notifyCtx;
+@property(nonatomic, assign) scite_host::FocusChangedFn focusFn;
+@property(nonatomic, assign) void *focusCtx;
 @property(nonatomic, assign) BOOL attached;
 @property(nonatomic, assign) BOOL observingContentFrame;
 @property(nonatomic, assign) BOOL observingFirstResponder;
+@property(nonatomic, assign) BOOL observingWindowWillClose;
 @property(nonatomic, assign) BOOL editorFocused;
 @property(nonatomic, assign) BOOL outputFocused;
+@property(nonatomic, assign) BOOL hasEmittedFocus;
+@property(nonatomic, assign) ScitePane lastEmittedPane;
 @property(nonatomic, assign) BOOL alive;
 
 - (BOOL)createViewsWithNotify:(scite_host::NotifyFn)notify ctx:(void *)ctx;
@@ -145,6 +163,8 @@ bool valid_rect(const SciteRect *rect) noexcept {
   }
   self.notifyFn = nullptr;
   self.notifyCtx = nullptr;
+  self.focusFn = nullptr;
+  self.focusCtx = nullptr;
 }
 
 - (void)installObservers {
@@ -160,6 +180,15 @@ bool valid_rect(const SciteRect *rect) noexcept {
   }
 
   NSWindow *win = self.window;
+  if (win && !self.observingWindowWillClose) {
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(windowWillClose:)
+               name:NSWindowWillCloseNotification
+             object:win];
+    self.observingWindowWillClose = YES;
+  }
+
   if (win && !self.observingFirstResponder) {
     [win addObserver:self
           forKeyPath:@"firstResponder"
@@ -178,9 +207,26 @@ bool valid_rect(const SciteRect *rect) noexcept {
                     name:NSViewFrameDidChangeNotification
                   object:cv];
     } else {
-      [[NSNotificationCenter defaultCenter] removeObserver:self];
+      [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                      name:NSViewFrameDidChangeNotification
+                                                    object:nil];
     }
     self.observingContentFrame = NO;
+  }
+
+  if (self.observingWindowWillClose) {
+    NSWindow *win = self.window;
+    if (win) {
+      [[NSNotificationCenter defaultCenter]
+          removeObserver:self
+                    name:NSWindowWillCloseNotification
+                  object:win];
+    } else {
+      [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                      name:NSWindowWillCloseNotification
+                                                    object:nil];
+    }
+    self.observingWindowWillClose = NO;
   }
 
   if (self.observingFirstResponder) {
@@ -194,6 +240,12 @@ bool valid_rect(const SciteRect *rect) noexcept {
       }
     }
     self.observingFirstResponder = NO;
+  }
+}
+
+- (void)windowWillClose:(NSNotification *)note {
+  if (note.object == self.window) {
+    [self teardownObservers];
   }
 }
 
@@ -212,7 +264,6 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
   self.window = window;
   self.contentView = cv;
-  self.webView = webView;
 
   // Enforce clipsToBounds = YES explicitly on attach as well.
   self.editorView.clipsToBounds = YES;
@@ -248,9 +299,10 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
   self.window = nil;
   self.contentView = nil;
-  self.webView = nil;
   self.editorFocused = NO;
   self.outputFocused = NO;
+  self.hasEmittedFocus = NO;
+  self.lastEmittedPane = SCITE_PANE_NONE;
   self.attached = NO;
   return SCITE_OK;
 }
@@ -266,7 +318,7 @@ bool valid_rect(const SciteRect *rect) noexcept {
   if (!layout.has_rect) {
     return;
   }
-  const NSRect target = compute_pane_frame(bounds, layout.insets, isFlipped);
+  const NSRect target = compute_pane_frame(bounds, layout, isFlipped);
   [view setFrame:target];
 }
 
@@ -323,6 +375,8 @@ bool valid_rect(const SciteRect *rect) noexcept {
   const double right = MAX(0.0, viewportW - (rect->x + rect->width));
   const double bottom = MAX(0.0, viewportH - (rect->y + rect->height));
   state->insets = NSEdgeInsetsMake(top, left, bottom, right);
+  state->fixed_height = MAX(0.0, rect->height);
+  state->bottom_anchored = (pane == SCITE_PANE_OUTPUT);
   state->has_rect = true;
   state->visible = (visible == YES);
 
@@ -374,6 +428,17 @@ bool valid_rect(const SciteRect *rect) noexcept {
   }
   self.editorFocused = isEditor;
   self.outputFocused = isOutput;
+  ScitePane nextPane = isEditor ? SCITE_PANE_EDITOR
+                                : (isOutput ? SCITE_PANE_OUTPUT : SCITE_PANE_NONE);
+  if (self.alive && self.focusFn &&
+      (!self.hasEmittedFocus || nextPane != self.lastEmittedPane)) {
+    self.hasEmittedFocus = YES;
+    self.lastEmittedPane = nextPane;
+    try {
+      self.focusFn(self.focusCtx, nextPane);
+    } catch (...) {
+    }
+  }
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath
@@ -413,18 +478,27 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
   __weak SciteMacHostBridge *weakSelf = self;
   auto handleResult = ^(NSModalResponse result) {
-    SciteMacHostBridge *strongSelf = weakSelf;
-    if (!strongSelf || !strongSelf.alive) {
-      return;
-    }
-    if (result == NSModalResponseOK && panel.URL != nil) {
-      const char *utf8 = panel.URL.path.UTF8String;
-      if (utf8 && utf8[0] != '\0') {
-        impl->open_path(utf8);
+    @try {
+      try {
+        SciteMacHostBridge *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.alive) {
+          return;
+        }
+        if (result == NSModalResponseOK && panel.URL != nil) {
+          const char *utf8 = panel.URL.path.UTF8String;
+          if (utf8 && utf8[0] != '\0') {
+            SciteStatus st = impl->open_path(utf8);
+            if (st != SCITE_OK) {
+              impl->emit_error(st, impl->last_error());
+            }
+          }
+        }
+        if (strongSelf.window && strongSelf.editorView) {
+          [strongSelf.window makeFirstResponder:[strongSelf.editorView content]];
+        }
+      } catch (...) {
       }
-    }
-    if (strongSelf.window && strongSelf.editorView) {
-      [strongSelf.window makeFirstResponder:[strongSelf.editorView content]];
+    } @catch (__unused NSException *ex) {
     }
   };
 
@@ -446,18 +520,27 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
   __weak SciteMacHostBridge *weakSelf = self;
   auto handleResult = ^(NSModalResponse result) {
-    SciteMacHostBridge *strongSelf = weakSelf;
-    if (!strongSelf || !strongSelf.alive) {
-      return;
-    }
-    if (result == NSModalResponseOK && panel.URL != nil) {
-      const char *utf8 = panel.URL.path.UTF8String;
-      if (utf8 && utf8[0] != '\0') {
-        impl->save_as_path(utf8);
+    @try {
+      try {
+        SciteMacHostBridge *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.alive) {
+          return;
+        }
+        if (result == NSModalResponseOK && panel.URL != nil) {
+          const char *utf8 = panel.URL.path.UTF8String;
+          if (utf8 && utf8[0] != '\0') {
+            SciteStatus st = impl->save_as_path(utf8);
+            if (st != SCITE_OK) {
+              impl->emit_error(st, impl->last_error());
+            }
+          }
+        }
+        if (strongSelf.window && strongSelf.editorView) {
+          [strongSelf.window makeFirstResponder:[strongSelf.editorView content]];
+        }
+      } catch (...) {
       }
-    }
-    if (strongSelf.window && strongSelf.editorView) {
-      [strongSelf.window makeFirstResponder:[strongSelf.editorView content]];
+    } @catch (__unused NSException *ex) {
     }
   };
 
@@ -494,6 +577,8 @@ public:
           bridge_ = nil;
           return false;
         }
+        bridge_.focusFn = focus_fn_;
+        bridge_.focusCtx = focus_ctx_;
         wEditor.SetScintilla((__bridge void *)bridge_.editorView);
         wOutput.SetScintilla((__bridge void *)bridge_.outputView);
         return wEditor.CanCall() && wOutput.CanCall();
@@ -595,7 +680,10 @@ public:
         return;
       }
       @try {
-        owner->WorkerCommand(cmd, pWorker);
+        try {
+          owner->WorkerCommand(cmd, pWorker);
+        } catch (...) {
+        }
       } @catch (__unused NSException *ex) {
       }
     });
@@ -603,6 +691,15 @@ public:
 
   bool is_main_thread() const noexcept override {
     return [NSThread isMainThread] == YES;
+  }
+
+  void set_focus_callback(FocusChangedFn fn, void *ctx) override {
+    focus_fn_ = fn;
+    focus_ctx_ = ctx;
+    if (bridge_) {
+      bridge_.focusFn = fn;
+      bridge_.focusCtx = ctx;
+    }
   }
 
   std::string default_app_data_dir() const override {
@@ -646,6 +743,8 @@ public:
 private:
   std::shared_ptr<std::atomic<bool>> alive_;
   SciteMacHostBridge *bridge_ = nil;
+  FocusChangedFn focus_fn_ = nullptr;
+  void *focus_ctx_ = nullptr;
 };
 
 } // namespace

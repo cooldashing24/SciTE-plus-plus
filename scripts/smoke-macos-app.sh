@@ -46,7 +46,7 @@ if grep -rnE 'scite_host_send_message|SCN_CHARADDED|keystroke|document_text|buff
   echo "FAIL: forbidden keystroke/buffer IPC token found in src/" >&2
   exit 1
 fi
-if grep -rnE 'fn scite_host_send_message|scite_host_send_message\(' "$REPO_ROOT/src-tauri/src" | grep -vE 'assert!|include_str!'; then
+if grep -rnE 'scite_host_send_message[[:space:]]*\(' "$REPO_ROOT/src-tauri/src" | grep -vE ':[[:space:]]*//|assert!|include_str!'; then
   echo "FAIL: scite_host_send_message declared/called in src-tauri/src/" >&2
   exit 1
 fi

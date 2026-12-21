@@ -159,6 +159,15 @@ impl HostManager {
         if ns_window.is_null() {
             return Err("NSWindow pointer is null".to_string());
         }
+        {
+            let guard = self
+                .host
+                .lock()
+                .map_err(|_| "host mutex poisoned".to_string())?;
+            if guard.is_some() {
+                return Err("native editor host is already attached".to_string());
+            }
+        }
 
         let default_home_c = match default_home_override {
             Some(s) if !s.is_empty() => Some(
@@ -218,6 +227,12 @@ impl HostManager {
         }
 
         if let Ok(mut guard) = self.host.lock() {
+            if guard.is_some() {
+                ffi::scite_host_detach(raw_host);
+                ffi::scite_host_destroy(raw_host);
+                drop(Box::from_raw(ctx_ptr));
+                return Err("native editor host is already attached".to_string());
+            }
             *guard = Some(StoredHost {
                 raw: raw_host,
                 event_ctx: ctx_ptr,
@@ -278,10 +293,10 @@ impl HostManager {
         };
         let chrome = self.snapshot().chrome;
         let _ = app.emit("scite-chrome-visibility", &chrome);
-        if show {
+        if !show {
             let _ = self.with_host(app, |raw| {
                 unsafe {
-                    call_checked(raw, ffi::scite_host_focus_pane(raw, ScitePane::Output))
+                    call_checked(raw, ffi::scite_host_focus_pane(raw, ScitePane::Editor))
                 }
             });
         }
