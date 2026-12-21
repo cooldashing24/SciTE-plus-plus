@@ -79,6 +79,10 @@ public:
   SciteStatus set_language(const char *language_name);
   SciteStatus send_message(ScitePane pane, uint32_t msg, uintptr_t wparam,
                            intptr_t lparam, intptr_t *out_result);
+  SciteStatus find_text(const SciteFindParams *params, bool *out_found);
+  SciteStatus replace_text(const SciteFindParams *params, int32_t *out_count);
+  SciteStatus save_session(const char *path_utf8);
+  SciteStatus load_session(const char *path_utf8);
 
   void emit_tab_list_changed();
   void emit_active_buffer_changed();
@@ -149,6 +153,8 @@ private:
   void emit_event(const SciteEvent &ev) noexcept;
   void refresh_homes();
   bool apply_language_override(const std::string &name);
+  void apply_find_params(const SciteFindParams &params);
+  SA::Position find_next_word_start(bool reverse_direction);
   void emit_chrome_visibility();
 
   std::unique_ptr<PlatformBackend> backend_;

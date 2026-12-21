@@ -20,13 +20,24 @@ namespace {
 
 // Standard Scintilla message IDs (from scintilla/include/Scintilla.h).
 constexpr uint32_t kSciGetLength = 2006;
+constexpr uint32_t kSciGetCurrentPos = 2008;
 constexpr uint32_t kSciGetStyleAt = 2010;
+constexpr uint32_t kSciGotoPos = 2025;
+constexpr uint32_t kSciMarkerAdd = 2043;
+constexpr uint32_t kSciMarkerGet = 2046;
+constexpr uint32_t kSciGetSelectionStart = 2143;
+constexpr uint32_t kSciGetSelectionEnd = 2145;
+constexpr uint32_t kSciSetSel = 2160;
 constexpr uint32_t kSciPositionFromLine = 2167;
 constexpr uint32_t kSciSetText = 2181;
 constexpr uint32_t kSciGetText = 2182;
 constexpr uint32_t kSciGetFoldLevel = 2223;
+constexpr uint32_t kSciGetFoldExpanded = 2230;
+constexpr uint32_t kSciToggleFold = 2231;
 constexpr uint32_t kSciColourise = 4003;
 constexpr uint32_t kSciGetLexerLanguage = 4012;
+
+constexpr intptr_t kBookmarkMask = (1 << 1); // SciTEBase::markerBookmark = 1
 
 constexpr intptr_t kFoldLevelBase = 0x400;
 constexpr intptr_t kFoldLevelHeaderFlag = 0x2000;
@@ -298,10 +309,6 @@ void test_slice_1_lifecycle_and_guards() {
   CHECK(err != nullptr && err[0] != '\0');
 
   // Stubbed functions from later tickets return SCITE_ERR_UNSUPPORTED
-  bool found = false;
-  CHECK(scite_host_find_text(host, nullptr, &found) == SCITE_ERR_UNSUPPORTED);
-  CHECK(scite_host_save_session(host, "/tmp/unused.session") ==
-        SCITE_ERR_UNSUPPORTED);
   CHECK(scite_host_open_dialog(host) == SCITE_ERR_UNSUPPORTED);
 
   // Off-main-thread rejection
@@ -555,6 +562,457 @@ void test_slice_4_three_language_lexilla(const char *scite_props_dir) {
   scite_host_destroy(host);
 }
 
+intptr_t get_sel_start(SciteHost *host) {
+  intptr_t pos = -1;
+  CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciGetSelectionStart,
+                                0, 0, &pos) == SCITE_OK);
+  return pos;
+}
+
+intptr_t get_sel_end(SciteHost *host) {
+  intptr_t pos = -1;
+  CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciGetSelectionEnd, 0,
+                                0, &pos) == SCITE_OK);
+  return pos;
+}
+
+void set_sel(SciteHost *host, intptr_t anchor, intptr_t caret) {
+  CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciSetSel,
+                                static_cast<uintptr_t>(anchor), caret,
+                                nullptr) == SCITE_OK);
+}
+
+void test_slice_5_find_text(const char *scite_props_dir) {
+  std::cout << "[Slice 5] scite_host_find_text (case, whole-word, word-start, "
+               "regex, wrap, up, unslash, not-found)\n";
+
+  OwnedEventLog log;
+  SciteHost *host = nullptr;
+  SciteHostConfig cfg = make_config(scite_props_dir, nullptr,
+                                    &OwnedEventLog::callback, &log);
+  CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+  // Null / empty arg checks
+  bool found = true;
+  SciteFindParams empty_params{};
+  CHECK(scite_host_find_text(host, nullptr, &found) == SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_find_text(host, &empty_params, &found) ==
+        SCITE_ERR_INVALID_ARG);
+  empty_params.find_text = "";
+  CHECK(scite_host_find_text(host, &empty_params, &found) ==
+        SCITE_ERR_INVALID_ARG);
+  empty_params.find_text = "abc";
+  CHECK(scite_host_find_text(host, &empty_params, nullptr) ==
+        SCITE_ERR_INVALID_ARG);
+
+  // Off-main-thread check
+  SciteStatus bg_status = SCITE_OK;
+  std::thread worker([&]() {
+    bool bg_found = false;
+    bg_status = scite_host_find_text(host, &empty_params, &bg_found);
+  });
+  worker.join();
+  CHECK(bg_status == SCITE_ERR_WRONG_THREAD);
+
+  const size_t errors_before = log.error_events;
+  const std::string doc =
+      "Alpha scatter cat caterpillar alpha\n"
+      "item123 a\tb end\n";
+  set_editor_text_and_colourise(host, doc);
+
+  // Case-insensitive finds "Alpha" at 0
+  set_sel(host, 0, 0);
+  SciteFindParams p{};
+  p.find_text = "alpha";
+  p.match_case = false;
+  p.wrap_around = false;
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == true);
+  CHECK(get_sel_start(host) == 0);
+  CHECK(get_sel_end(host) == 5);
+
+  // Case-sensitive skips "Alpha" and matches "alpha" at 30
+  set_sel(host, 0, 0);
+  p.match_case = true;
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == true);
+  CHECK(get_sel_start(host) == static_cast<intptr_t>(doc.find("alpha")));
+  CHECK(get_sel_end(host) == get_sel_start(host) + 5);
+
+  // Whole-word skips "scatter" and "caterpillar", finds standalone "cat"
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "cat";
+  p.whole_word = true;
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == true);
+  CHECK(get_sel_start(host) == static_cast<intptr_t>(doc.find(" cat ") + 1));
+  CHECK(get_sel_end(host) == get_sel_start(host) + 3);
+
+  // Word-start skips "scatter", matches "cat", then "caterpillar"
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "cat";
+  p.word_start = true;
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == true);
+  CHECK(get_sel_start(host) == static_cast<intptr_t>(doc.find(" cat ") + 1));
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == true);
+  CHECK(get_sel_start(host) ==
+        static_cast<intptr_t>(doc.find("caterpillar")));
+
+  // Wrap-around off vs on
+  set_sel(host, static_cast<intptr_t>(doc.size()),
+          static_cast<intptr_t>(doc.size()));
+  p = {};
+  p.find_text = "Alpha";
+  p.match_case = true;
+  p.wrap_around = false;
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == false);
+
+  p.wrap_around = true;
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == true);
+  CHECK(get_sel_start(host) == 0);
+
+  // Search up from end finds last "alpha" (case-insensitive)
+  set_sel(host, static_cast<intptr_t>(doc.size()),
+          static_cast<intptr_t>(doc.size()));
+  p = {};
+  p.find_text = "alpha";
+  p.search_up = true;
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == true);
+  CHECK(get_sel_start(host) == static_cast<intptr_t>(doc.rfind("alpha")));
+
+  // Regex match
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "item[0-9]+";
+  p.reg_exp = true;
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == true);
+  CHECK(get_sel_start(host) == static_cast<intptr_t>(doc.find("item123")));
+  CHECK(get_sel_end(host) == get_sel_start(host) + 7);
+
+  // Transform backslash (\t)
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "a\\tb";
+  p.transform_backslash = true;
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == true);
+  CHECK(get_sel_start(host) == static_cast<intptr_t>(doc.find("a\tb")));
+  CHECK(get_sel_end(host) == get_sel_start(host) + 3);
+
+  // Not-found returns SCITE_OK with found == false and no error event
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "definitely-absent-token";
+  CHECK(scite_host_find_text(host, &p, &found) == SCITE_OK);
+  CHECK(found == false);
+  CHECK(log.error_events == errors_before);
+
+  scite_host_destroy(host);
+}
+
+void test_slice_6_replace_text(const char *scite_props_dir) {
+  std::cout << "[Slice 6] scite_host_replace_text (single, replace-all, "
+               "whole-word, regex, unslash, in-selection, not-found)\n";
+
+  SciteHost *host = nullptr;
+  SciteHostConfig cfg = make_config(scite_props_dir, nullptr);
+  CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+  int32_t count = -1;
+  SciteFindParams p{};
+  CHECK(scite_host_replace_text(host, nullptr, &count) == SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_ERR_INVALID_ARG);
+  p.find_text = "";
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_ERR_INVALID_ARG);
+
+  // Off-main-thread rejection
+  p.find_text = "foo";
+  p.replace_text = "bar";
+  SciteStatus bg_status = SCITE_OK;
+  std::thread worker([&]() {
+    int32_t bg_count = 0;
+    bg_status = scite_host_replace_text(host, &p, &bg_count);
+  });
+  worker.join();
+  CHECK(bg_status == SCITE_ERR_WRONG_THREAD);
+
+  // Single replace (replaces only first occurrence, exact count 1)
+  set_editor_text_and_colourise(host, "foo Foo foo");
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "foo";
+  p.replace_text = "baz";
+  p.match_case = true;
+  p.wrap_around = true;
+  p.replace_all = false;
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 1);
+  CHECK(get_editor_text(host) == "baz Foo foo");
+
+  // Single replace not found -> SCITE_OK, count 0
+  p.find_text = "missing";
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 0);
+  CHECK(get_editor_text(host) == "baz Foo foo");
+
+  // Replace-all with nullptr replace_text deletes matches
+  set_editor_text_and_colourise(host, "a-b-c-");
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "-";
+  p.replace_text = nullptr;
+  p.wrap_around = true;
+  p.replace_all = true;
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 3);
+  CHECK(get_editor_text(host) == "abc");
+
+  // Whole-word replace-all leaves "scatter" untouched
+  set_editor_text_and_colourise(host, "cat scatter CAT cat");
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "cat";
+  p.replace_text = "dog";
+  p.match_case = false;
+  p.whole_word = true;
+  p.wrap_around = true;
+  p.replace_all = true;
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 3);
+  CHECK(get_editor_text(host) == "dog scatter dog dog");
+
+  // Replace-all with wrap_around=false replaces only from caret to end
+  const std::string wrap_doc = "xx 1 xx 2 xx";
+  set_editor_text_and_colourise(host, wrap_doc);
+  set_sel(host, 3, 3);
+  p = {};
+  p.find_text = "xx";
+  p.replace_text = "YY";
+  p.wrap_around = false;
+  p.replace_all = true;
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 2);
+  CHECK(get_editor_text(host) == "xx 1 YY 2 YY");
+
+  // Regex replace-all with capture groups (classic SciTE/Scintilla syntax)
+  set_editor_text_and_colourise(host, "a=1 b=22 c=333");
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "\\([a-z]+\\)=\\([0-9]+\\)";
+  p.replace_text = "\\2:\\1";
+  p.reg_exp = true;
+  p.wrap_around = true;
+  p.replace_all = true;
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 3);
+  CHECK(get_editor_text(host) == "1:a 22:b 333:c");
+
+  // Transform backslash replace-all
+  set_editor_text_and_colourise(host, "1\t2\t3");
+  set_sel(host, 0, 0);
+  p = {};
+  p.find_text = "\\t";
+  p.replace_text = "  ";
+  p.transform_backslash = true;
+  p.wrap_around = true;
+  p.replace_all = true;
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 2);
+  CHECK(get_editor_text(host) == "1  2  3");
+
+  // In-selection replace-all (only replaces inside selection)
+  const std::string sel_doc = "foo [foo foo] foo";
+  set_editor_text_and_colourise(host, sel_doc);
+  set_sel(host, static_cast<intptr_t>(sel_doc.find('[')),
+          static_cast<intptr_t>(sel_doc.find(']') + 1));
+  p = {};
+  p.find_text = "foo";
+  p.replace_text = "BAR";
+  p.replace_all = true;
+  p.in_selection = true;
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 2);
+  CHECK(get_editor_text(host) == "foo [BAR BAR] foo");
+
+  // In-selection with empty selection returns SCITE_OK and 0 replacements
+  set_sel(host, 0, 0);
+  CHECK(scite_host_replace_text(host, &p, &count) == SCITE_OK);
+  CHECK(count == 0);
+  CHECK(get_editor_text(host) == "foo [BAR BAR] foo");
+
+  // out_count == nullptr is permitted
+  p.in_selection = false;
+  p.wrap_around = true;
+  CHECK(scite_host_replace_text(host, &p, nullptr) == SCITE_OK);
+  CHECK(get_editor_text(host) == "BAR [BAR BAR] BAR");
+
+  scite_host_destroy(host);
+}
+
+intptr_t get_caret_pos(SciteHost *host) {
+  intptr_t pos = -1;
+  CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciGetCurrentPos, 0,
+                                0, &pos) == SCITE_OK);
+  return pos;
+}
+
+intptr_t get_fold_expanded(SciteHost *host, intptr_t line) {
+  intptr_t expanded = -1;
+  CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciGetFoldExpanded,
+                                static_cast<uintptr_t>(line), 0,
+                                &expanded) == SCITE_OK);
+  return expanded;
+}
+
+intptr_t get_marker_mask(SciteHost *host, intptr_t line) {
+  intptr_t mask = 0;
+  CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciMarkerGet,
+                                static_cast<uintptr_t>(line), 0,
+                                &mask) == SCITE_OK);
+  return mask;
+}
+
+void test_slice_7_session_round_trip(const char *scite_props_dir) {
+  std::cout << "[Slice 7] scite_host_save_session / scite_host_load_session "
+               "round-trip (paths, active tab, caret, bookmarks, folds)\n";
+
+  ScopedTempDir tmp("scitepp-session");
+  const fs::path work_dir = tmp.root / "Sample Dir++";
+  const fs::path file_0 = work_dir / "first file.cpp";
+  const fs::path file_1 = work_dir / "second file.py";
+  const fs::path session_file = work_dir / "my workspace++.session";
+
+  const std::string cpp_src =
+      "// header\n"
+      "int alpha() {\n"
+      "    int x = 1;\n"
+      "    return x;\n"
+      "}\n"
+      "int beta() {\n"
+      "    return 2;\n"
+      "}\n";
+  const std::string py_src =
+      "def greet():\n"
+      "    msg = \"hi\"\n"
+      "    return msg\n";
+  write_file(file_0, cpp_src);
+  write_file(file_1, py_src);
+
+  const intptr_t file_0_caret =
+      static_cast<intptr_t>(cpp_src.find("return 2;"));
+  const intptr_t file_1_caret =
+      static_cast<intptr_t>(py_src.find("return msg"));
+
+  // Host A: open files, set caret/bookmarks/folds, activate buffer 0, save
+  {
+    SciteHost *host = nullptr;
+    SciteHostConfig cfg = make_config(scite_props_dir, nullptr);
+    CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+    // Arg / IO / thread checks
+    CHECK(scite_host_save_session(host, nullptr) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_save_session(host, "") == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_load_session(host, nullptr) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_load_session(host, "") == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_load_session(
+              host, (work_dir / "missing.session").string().c_str()) ==
+          SCITE_ERR_IO);
+    CHECK(scite_host_save_session(
+              host, (work_dir / "no_such_dir" / "bad.session").string().c_str()) ==
+          SCITE_ERR_IO);
+
+    SciteStatus bg_save = SCITE_OK;
+    SciteStatus bg_load = SCITE_OK;
+    std::thread worker([&]() {
+      bg_save = scite_host_save_session(host, session_file.string().c_str());
+      bg_load = scite_host_load_session(host, session_file.string().c_str());
+    });
+    worker.join();
+    CHECK(bg_save == SCITE_ERR_WRONG_THREAD);
+    CHECK(bg_load == SCITE_ERR_WRONG_THREAD);
+
+    // Open buffer 0 (.cpp), bookmark line 5, fold line 1 (alpha), set caret on line 6
+    CHECK(scite_host_open_path(host, file_0.string().c_str()) == SCITE_OK);
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciColourise, 0, -1,
+                                  nullptr) == SCITE_OK);
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciMarkerAdd, 5, 1,
+                                  nullptr) == SCITE_OK);
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciToggleFold, 1, 0,
+                                  nullptr) == SCITE_OK);
+    CHECK(get_fold_expanded(host, 1) == 0);
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciGotoPos,
+                                  static_cast<uintptr_t>(file_0_caret), 0,
+                                  nullptr) == SCITE_OK);
+
+    // Open buffer 1 (.py), bookmark line 1, fold line 0 (greet), set caret
+    CHECK(scite_host_open_path(host, file_1.string().c_str()) == SCITE_OK);
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciColourise, 0, -1,
+                                  nullptr) == SCITE_OK);
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciMarkerAdd, 1, 1,
+                                  nullptr) == SCITE_OK);
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciToggleFold, 0, 0,
+                                  nullptr) == SCITE_OK);
+    CHECK(get_fold_expanded(host, 0) == 0);
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciGotoPos,
+                                  static_cast<uintptr_t>(file_1_caret), 0,
+                                  nullptr) == SCITE_OK);
+
+    // Switch back to buffer 0 so active index != last buffer
+    CHECK(scite_host_activate_buffer(host, 0) == SCITE_OK);
+    CHECK(scite_host_save_session(host, session_file.string().c_str()) ==
+          SCITE_OK);
+    CHECK(fs::exists(session_file));
+
+    scite_host_destroy(host);
+  }
+
+  // Fresh Host B: load session and verify every restored attribute via C ABI
+  {
+    OwnedEventLog log;
+    SciteHost *host = nullptr;
+    SciteHostConfig cfg = make_config(scite_props_dir, nullptr,
+                                      &OwnedEventLog::callback, &log);
+    CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+    const size_t tabs_before = log.tab_list_events;
+    const size_t active_before = log.active_buf_events;
+    CHECK(scite_host_load_session(host, session_file.string().c_str()) ==
+          SCITE_OK);
+    CHECK(log.tab_list_events > tabs_before);
+    CHECK(log.active_buf_events > active_before);
+
+    CHECK(log.last_tab_count == 2);
+    CHECK(log.last_active_index == 0);
+    if (log.last_tab_paths.size() == 2) {
+      CHECK(log.last_tab_paths[0] == file_0.string());
+      CHECK(log.last_tab_paths[1] == file_1.string());
+    }
+    CHECK(log.last_active_buf.path == file_0.string());
+
+    // Buffer 0 restored caret, bookmark, fold
+    CHECK(get_caret_pos(host) == file_0_caret);
+    CHECK((get_marker_mask(host, 5) & kBookmarkMask) != 0);
+    CHECK(get_fold_expanded(host, 1) == 0);
+
+    // Buffer 1 restored caret, bookmark, fold
+    CHECK(scite_host_activate_buffer(host, 1) == SCITE_OK);
+    CHECK(log.last_active_buf.path == file_1.string());
+    CHECK(get_caret_pos(host) == file_1_caret);
+    CHECK((get_marker_mask(host, 1) & kBookmarkMask) != 0);
+    CHECK(get_fold_expanded(host, 0) == 0);
+
+    scite_host_destroy(host);
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -565,6 +1023,9 @@ int main(int argc, char **argv) {
   test_slice_3_buffers_and_borrowed_events();
   if (scite_props_dir && scite_props_dir[0] != '\0') {
     test_slice_4_three_language_lexilla(scite_props_dir);
+    test_slice_5_find_text(scite_props_dir);
+    test_slice_6_replace_text(scite_props_dir);
+    test_slice_7_session_round_trip(scite_props_dir);
   } else {
     std::cerr << "FAIL: missing scite/src properties directory argument\n";
     ++g_failures;

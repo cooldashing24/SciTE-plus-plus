@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -261,6 +262,11 @@ bool SciTEHostImpl::initialise() {
   // (SciTEGlobal.properties / SciTEUser.properties still override these).
   propsPlatform.Set("background.open.size", "100000000");
   propsPlatform.Set("background.save.size", "100000000");
+  // Enable bookmark and fold persistence in .session files by default
+  // (upstream SciTEGlobal.properties comments these out; global/user props
+  // still override propsPlatform).
+  propsPlatform.Set("session.bookmarks", "1");
+  propsPlatform.Set("session.folds", "1");
   ReadEnvironment();
   ReadGlobalPropFile();
   CreateBuffers();
@@ -524,6 +530,171 @@ SciteStatus SciTEHostImpl::send_message(ScitePane pane, uint32_t msg,
   if (out_result) {
     *out_result = res;
   }
+  return SCITE_OK;
+}
+
+void SciTEHostImpl::apply_find_params(const SciteFindParams &params) {
+  findWhat = params.find_text ? params.find_text : "";
+  replaceWhat = params.replace_text ? params.replace_text : "";
+  matchCase = params.match_case;
+  wholeWord = params.whole_word;
+  regExp = params.reg_exp;
+  wrapFind = params.wrap_around;
+  reverseFind = params.search_up;
+  unSlash = params.transform_backslash;
+}
+
+SA::Position SciTEHostImpl::find_next_word_start(bool reverse_direction) {
+  std::string find_target = EncodeString(findWhat);
+  if (unSlash) {
+    find_target = regExp ? UnSlashLowOctalString(find_target)
+                         : UnSlashString(find_target);
+  }
+  if (find_target.empty()) {
+    return -1;
+  }
+
+  SA::FindOption flags = SA::FindOption::WordStart;
+  if (wholeWord) {
+    flags |= SA::FindOption::WholeWord;
+  }
+  if (matchCase) {
+    flags |= SA::FindOption::MatchCase;
+  }
+  if (regExp) {
+    flags |= SA::FindOption::RegExp;
+    if (props.GetInt("find.replace.regexp.posix")) {
+      flags |= SA::FindOption::Posix;
+    }
+    if (props.GetInt("find.replace.regexp.cpp11")) {
+      flags |= SA::FindOption::Cxx11RegEx;
+    }
+  }
+
+  const SA::Position length_doc = wEditor.Length();
+  const SA::Span range_sel = wEditor.SelectionSpan();
+  const SA::Span range_search = reverse_direction
+                                    ? SA::Span(range_sel.start, 0)
+                                    : SA::Span(range_sel.end, length_doc);
+
+  wEditor.SetSearchFlags(flags);
+  const bool not_empty_at_start_re = regExp && (range_sel.Length() == 0);
+  SA::Position pos_find =
+      FindInTarget(find_target, range_search, not_empty_at_start_re);
+  if (pos_find == -1 && wrapFind) {
+    const SA::Span range_all = reverse_direction ? SA::Span(length_doc, 0)
+                                                 : SA::Span(0, length_doc);
+    pos_find = FindInTarget(find_target, range_all, false);
+    WarnUser(warnFindWrapped);
+  }
+  if (pos_find < 0) {
+    havefound = false;
+    failedfind = true;
+  } else {
+    havefound = true;
+    failedfind = false;
+    const SA::Span range_target = wEditor.TargetSpan();
+    EnsureRangeVisible(wEditor, range_target);
+    wEditor.ScrollRange(range_target.start, range_target.end);
+    SetSelection(range_target.start, range_target.end);
+  }
+  return pos_find;
+}
+
+SciteStatus SciTEHostImpl::find_text(const SciteFindParams *params,
+                                     bool *out_found) {
+  if (!params || !params->find_text || params->find_text[0] == '\0' ||
+      !out_found) {
+    set_last_error("params, non-empty find_text, and out_found are required");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  *out_found = false;
+  apply_find_params(*params);
+  const SA::Position pos = params->word_start
+                               ? find_next_word_start(params->search_up)
+                               : FindNext(params->search_up, false);
+  *out_found = (pos >= 0);
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::replace_text(const SciteFindParams *params,
+                                        int32_t *out_count) {
+  if (!params || !params->find_text || params->find_text[0] == '\0') {
+    set_last_error("params and non-empty find_text are required");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  if (params->word_start) {
+    set_last_error("word_start is not supported for replace_text");
+    return SCITE_ERR_UNSUPPORTED;
+  }
+  if (out_count) {
+    *out_count = 0;
+  }
+  apply_find_params(*params);
+  if (params->replace_all) {
+    const intptr_t replaced = ReplaceAll(params->in_selection);
+    if (replaced == -1) {
+      set_last_error("find_text must not be empty");
+      return SCITE_ERR_INVALID_ARG;
+    }
+    if (out_count) {
+      const intptr_t clamped = std::min<intptr_t>(
+          replaced > 0 ? replaced : 0, std::numeric_limits<int32_t>::max());
+      *out_count = static_cast<int32_t>(clamped);
+    }
+    return SCITE_OK;
+  }
+
+  // Single replace via upstream SciTEBase::ReplaceOnce.
+  // Always re-verify the match against the supplied params so a stale
+  // selection/havefound from an earlier search cannot be overwritten.
+  havefound = false;
+  const SA::Span range_sel = wEditor.SelectionSpan();
+  SetSelection(range_sel.start, range_sel.start);
+  const SA::Position pos = FindNext(false, false);
+  if (pos >= 0 && havefound) {
+    ReplaceOnce(false);
+    if (out_count) {
+      *out_count = 1;
+    }
+  }
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::save_session(const char *path_utf8) {
+  if (!path_utf8 || path_utf8[0] == '\0') {
+    set_last_error("path_utf8 must not be empty");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const FilePath session_path(GUI::StringFromUTF8(path_utf8));
+  const FilePath parent = session_path.Directory();
+  if (!parent.IsUntitled() && parent.IsSet() && !parent.Exists()) {
+    set_last_error(std::string("session directory does not exist: ") +
+                   parent.AsUTF8());
+    return SCITE_ERR_IO;
+  }
+  SaveSessionFile(session_path.AsInternal());
+  if (!session_path.Exists()) {
+    set_last_error(std::string("failed to save session: ") + path_utf8);
+    return SCITE_ERR_IO;
+  }
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::load_session(const char *path_utf8) {
+  if (!path_utf8 || path_utf8[0] == '\0') {
+    set_last_error("path_utf8 must not be empty");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const FilePath session_path(GUI::StringFromUTF8(path_utf8));
+  if (!session_path.Exists()) {
+    set_last_error(std::string("session file does not exist: ") + path_utf8);
+    return SCITE_ERR_IO;
+  }
+  LoadSessionFile(session_path.AsInternal());
+  RestoreSession();
+  emit_tab_list_changed();
+  emit_active_buffer_changed();
   return SCITE_OK;
 }
 
@@ -844,17 +1015,18 @@ SciteStatus scite_host_send_message(SciteHost *host, ScitePane pane,
   });
 }
 
-SciteStatus scite_host_find_text(SciteHost *host, const SciteFindParams *,
-                                 bool *) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_find_text(SciteHost *host, const SciteFindParams *params,
+                                 bool *out_found) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.find_text(params, out_found);
   });
 }
 
-SciteStatus scite_host_replace_text(SciteHost *host, const SciteFindParams *,
-                                    int32_t *) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_replace_text(SciteHost *host,
+                                    const SciteFindParams *params,
+                                    int32_t *out_count) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.replace_text(params, out_count);
   });
 }
 
@@ -905,15 +1077,15 @@ SciteStatus scite_host_localize_string(SciteHost *host, const char *, char *,
   });
 }
 
-SciteStatus scite_host_save_session(SciteHost *host, const char *) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_save_session(SciteHost *host, const char *path_utf8) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.save_session(path_utf8);
   });
 }
 
-SciteStatus scite_host_load_session(SciteHost *host, const char *) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_load_session(SciteHost *host, const char *path_utf8) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.load_session(path_utf8);
   });
 }
 
