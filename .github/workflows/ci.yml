@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache vendored upstream sources
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: upstream-${{ runner.os }}-${{ hashFiles('upstream-manifest.json') }}
+
+      - name: Run manifest fetch/verify tests
+        run: ./tests/compat/test-fetch-upstream.sh
+
+      - name: Fetch and verify upstream sources
+        run: ./scripts/fetch-upstream.sh
+
+      - name: Run pure-C11 ABI header compile check
+        run: ./tests/compat/test-abi-headers.sh

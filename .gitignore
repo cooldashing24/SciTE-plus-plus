@@ -1,0 +1,5 @@
+# Vendored upstream sources (fetched via scripts/fetch-upstream.sh)
+third_party/
+
+# Build artifacts
+build/
