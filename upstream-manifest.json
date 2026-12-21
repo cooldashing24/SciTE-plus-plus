@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "releaseDate": "2026-12-04",
+  "vendorDir": "third_party",
+  "patchesDir": "native/patches",
+  "toolchain": {
+    "cppStandard": "c++20",
+    "macosMinimumVersion": "12.0"
+  },
+  "components": {
+    "scintilla": {
+      "version": "5.7.0",
+      "archive": "scintilla570.tgz",
+      "url": "https://www.scintilla.org/scintilla570.tgz",
+      "sha256": "cc9a20bb7ce9fdd8f4ef32a7ba69fa252fcab47f80a149acaa4f5dd597ea1d01",
+      "license": "HPND-style (Scintilla License.txt, Copyright 1998-2021 Neil Hodgson)",
+      "notes": "Cocoa Xcode project at cocoa/Scintilla/Scintilla.xcodeproj; bundle cocoa/res/*.png cursor assets."
+    },
+    "lexilla": {
+      "version": "5.6.0",
+      "archive": "lexilla560.tgz",
+      "url": "https://www.scintilla.org/lexilla560.tgz",
+      "sha256": "25a093ead6b57eb0babbc0b6726e2b6919b1449441a86c476184ee1d24ecd730",
+      "license": "HPND-style (Lexilla License.txt, Copyright 1998-2021 Neil Hodgson)",
+      "notes": "No upstream CMakeLists.txt; upstream makefile builds universal arm64+x86_64 dylib/static lib. All 125 lexers compiled."
+    },
+    "scite": {
+      "version": "5.7.0",
+      "archive": "scite570.tgz",
+      "url": "https://www.scintilla.org/scite570.tgz",
+      "sha256": "ef6b263c262912f8fd58cca3d5b9affe5ed45c73625a80d12c8aa934757ad24f",
+      "license": "HPND-style (SciTE License.txt, Copyright 1998-2021 Neil Hodgson)",
+      "notes": "46 pure-virtual hooks on SciTEBase; __APPLE__ guards already present in src/."
+    }
+  },
+  "bundledThirdParty": {
+    "lua": {
+      "version": "5.3.4",
+      "source": "scite/lua/ (inside scite570.tgz)",
+      "license": "MIT (Copyright 1994-2017 Lua.org, PUC-Rio)"
+    },
+    "regex": {
+      "name": "RESearch",
+      "source": "scintilla/src/RESearch.cxx (inside scintilla570.tgz)",
+      "license": "Public Domain (Ozan S. Yigit)"
+    }
+  },
+  "patches": []
+}
