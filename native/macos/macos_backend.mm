@@ -1,0 +1,657 @@
+#import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <string>
+
+#include "Scintilla.h"
+#include "ILexer.h"
+#import "ScintillaView.h"
+
+#include "platform_backend.h"
+#include "scite_host.h"
+#include "home_paths.h"
+
+static void *const kFirstResponderKVOContext =
+    const_cast<void *>(static_cast<const void *>("SciteMacHostFirstResponder"));
+
+namespace {
+
+struct PaneLayoutState {
+  NSEdgeInsets insets = NSEdgeInsetsMake(0.0, 0.0, 0.0, 0.0);
+  bool has_rect = false;
+  bool visible = true;
+};
+
+NSRect compute_pane_frame(NSRect bounds, const NSEdgeInsets &insets,
+                          bool is_flipped) {
+  const CGFloat w = MAX(0.0, bounds.size.width - insets.left - insets.right);
+  const CGFloat h = MAX(0.0, bounds.size.height - insets.top - insets.bottom);
+  const CGFloat x = insets.left;
+  const CGFloat y =
+      is_flipped ? insets.top : (bounds.size.height - insets.top - h);
+  return NSMakeRect(std::round(x), std::round(y), std::round(w), std::round(h));
+}
+
+bool valid_rect(const SciteRect *rect) noexcept {
+  if (!rect) {
+    return false;
+  }
+  return std::isfinite(rect->x) && std::isfinite(rect->y) &&
+         std::isfinite(rect->width) && std::isfinite(rect->height) &&
+         std::isfinite(rect->viewport_w) && std::isfinite(rect->viewport_h) &&
+         rect->width >= 0.0 && rect->height >= 0.0 &&
+         rect->viewport_w >= 0.0 && rect->viewport_h >= 0.0;
+}
+
+} // namespace
+
+@interface SciteMacHostBridge : NSObject <ScintillaNotificationProtocol> {
+@public
+  PaneLayoutState _editorLayout;
+  PaneLayoutState _outputLayout;
+}
+
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, weak) NSView *contentView;
+@property(nonatomic, weak) NSView *webView;
+@property(nonatomic, strong) ScintillaView *editorView;
+@property(nonatomic, strong) ScintillaView *outputView;
+
+@property(nonatomic, assign) scite_host::NotifyFn notifyFn;
+@property(nonatomic, assign) void *notifyCtx;
+@property(nonatomic, assign) BOOL attached;
+@property(nonatomic, assign) BOOL observingContentFrame;
+@property(nonatomic, assign) BOOL observingFirstResponder;
+@property(nonatomic, assign) BOOL editorFocused;
+@property(nonatomic, assign) BOOL outputFocused;
+@property(nonatomic, assign) BOOL alive;
+
+- (BOOL)createViewsWithNotify:(scite_host::NotifyFn)notify ctx:(void *)ctx;
+- (void)destroyViews;
+- (SciteStatus)attachWindow:(NSWindow *)window webView:(NSView *)webView;
+- (SciteStatus)detachWindow;
+- (SciteStatus)setPane:(ScitePane)pane
+                  rect:(const SciteRect *)rect
+               visible:(BOOL)visible;
+- (SciteStatus)focusPane:(ScitePane)pane;
+- (SciteStatus)presentOpenDialogForHost:(scite_host::SciTEHostImpl *)impl;
+- (SciteStatus)presentSaveDialogForHost:(scite_host::SciTEHostImpl *)impl;
+- (void)applyLayout;
+- (void)installObservers;
+- (void)teardownObservers;
+- (void)updateFocusFromResponder:(NSResponder *)responder;
+
+@end
+
+@implementation SciteMacHostBridge
+
+- (instancetype)init {
+  if ((self = [super init])) {
+    _alive = YES;
+  }
+  return self;
+}
+
+- (void)dealloc {
+  [self teardownObservers];
+  if (_editorView) {
+    _editorView.delegate = nil;
+  }
+  if (_outputView) {
+    _outputView.delegate = nil;
+  }
+}
+
+- (BOOL)createViewsWithNotify:(scite_host::NotifyFn)notify ctx:(void *)ctx {
+  self.notifyFn = notify;
+  self.notifyCtx = ctx;
+
+  const NSRect initialFrame = NSMakeRect(0.0, 0.0, 800.0, 600.0);
+  ScintillaView *editor = [[ScintillaView alloc] initWithFrame:initialFrame];
+  ScintillaView *output = [[ScintillaView alloc] initWithFrame:initialFrame];
+  if (!editor || !output) {
+    return NO;
+  }
+
+  // macOS 14+ SDK defaults NSView.clipsToBounds to NO; set YES explicitly.
+  editor.clipsToBounds = YES;
+  output.clipsToBounds = YES;
+
+  editor.delegate = self;
+  output.delegate = self;
+
+  // Match SciTEBase::Notify idFrom expectations (IDM_SRCWIN / IDM_RUNWIN).
+  [editor message:SCI_SETIDENTIFIER wParam:IDM_SRCWIN lParam:0];
+  [output message:SCI_SETIDENTIFIER wParam:IDM_RUNWIN lParam:0];
+
+  self.editorView = editor;
+  self.outputView = output;
+  return YES;
+}
+
+- (void)destroyViews {
+  self.alive = NO;
+  [self detachWindow];
+  if (self.editorView) {
+    self.editorView.delegate = nil;
+    self.editorView = nil;
+  }
+  if (self.outputView) {
+    self.outputView.delegate = nil;
+    self.outputView = nil;
+  }
+  self.notifyFn = nullptr;
+  self.notifyCtx = nullptr;
+}
+
+- (void)installObservers {
+  NSView *cv = self.contentView;
+  if (cv && !self.observingContentFrame) {
+    [cv setPostsFrameChangedNotifications:YES];
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(contentViewFrameDidChange:)
+               name:NSViewFrameDidChangeNotification
+             object:cv];
+    self.observingContentFrame = YES;
+  }
+
+  NSWindow *win = self.window;
+  if (win && !self.observingFirstResponder) {
+    [win addObserver:self
+          forKeyPath:@"firstResponder"
+             options:NSKeyValueObservingOptionNew
+             context:kFirstResponderKVOContext];
+    self.observingFirstResponder = YES;
+  }
+}
+
+- (void)teardownObservers {
+  if (self.observingContentFrame) {
+    NSView *cv = self.contentView;
+    if (cv) {
+      [[NSNotificationCenter defaultCenter]
+          removeObserver:self
+                    name:NSViewFrameDidChangeNotification
+                  object:cv];
+    } else {
+      [[NSNotificationCenter defaultCenter] removeObserver:self];
+    }
+    self.observingContentFrame = NO;
+  }
+
+  if (self.observingFirstResponder) {
+    NSWindow *win = self.window;
+    if (win) {
+      @try {
+        [win removeObserver:self
+                 forKeyPath:@"firstResponder"
+                    context:kFirstResponderKVOContext];
+      } @catch (__unused NSException *ex) {
+      }
+    }
+    self.observingFirstResponder = NO;
+  }
+}
+
+- (SciteStatus)attachWindow:(NSWindow *)window webView:(NSView *)webView {
+  if (!window || !self.editorView || !self.outputView) {
+    return SCITE_ERR_INVALID_ARG;
+  }
+  NSView *cv = [window contentView];
+  if (!cv) {
+    return SCITE_ERR_INVALID_ARG;
+  }
+
+  if (self.attached) {
+    [self detachWindow];
+  }
+
+  self.window = window;
+  self.contentView = cv;
+  self.webView = webView;
+
+  // Enforce clipsToBounds = YES explicitly on attach as well.
+  self.editorView.clipsToBounds = YES;
+  self.outputView.clipsToBounds = YES;
+
+  if (webView && webView.superview == cv) {
+    [cv addSubview:self.editorView positioned:NSWindowAbove relativeTo:webView];
+    [cv addSubview:self.outputView positioned:NSWindowAbove relativeTo:webView];
+  } else {
+    [cv addSubview:self.editorView];
+    [cv addSubview:self.outputView];
+  }
+
+  [self installObservers];
+  self.attached = YES;
+
+  [self applyLayout];
+  [self updateFocusFromResponder:window.firstResponder];
+  return SCITE_OK;
+}
+
+- (SciteStatus)detachWindow {
+  // Prototype-verified rule: remove NSNotificationCenter and firstResponder KVO
+  // observers BEFORE calling removeFromSuperview.
+  [self teardownObservers];
+
+  if (self.editorView && self.editorView.superview != nil) {
+    [self.editorView removeFromSuperview];
+  }
+  if (self.outputView && self.outputView.superview != nil) {
+    [self.outputView removeFromSuperview];
+  }
+
+  self.window = nil;
+  self.contentView = nil;
+  self.webView = nil;
+  self.editorFocused = NO;
+  self.outputFocused = NO;
+  self.attached = NO;
+  return SCITE_OK;
+}
+
+- (void)applyPaneView:(ScintillaView *)view
+               layout:(const PaneLayoutState &)layout
+               bounds:(NSRect)bounds
+            isFlipped:(BOOL)isFlipped {
+  if (!view) {
+    return;
+  }
+  [view setHidden:(layout.visible ? NO : YES)];
+  if (!layout.has_rect) {
+    return;
+  }
+  const NSRect target = compute_pane_frame(bounds, layout.insets, isFlipped);
+  [view setFrame:target];
+}
+
+- (void)applyLayout {
+  NSView *cv = self.contentView;
+  if (!cv) {
+    return;
+  }
+  const NSRect bounds = cv.bounds;
+  const BOOL isFlipped = [cv isFlipped];
+
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  [self applyPaneView:self.editorView
+                 layout:_editorLayout
+                 bounds:bounds
+              isFlipped:isFlipped];
+  [self applyPaneView:self.outputView
+                 layout:_outputLayout
+                 bounds:bounds
+              isFlipped:isFlipped];
+  [CATransaction commit];
+}
+
+- (SciteStatus)setPane:(ScitePane)pane
+                  rect:(const SciteRect *)rect
+               visible:(BOOL)visible {
+  if (!valid_rect(rect)) {
+    return SCITE_ERR_INVALID_ARG;
+  }
+  PaneLayoutState *state = nullptr;
+  if (pane == SCITE_PANE_EDITOR) {
+    state = &_editorLayout;
+  } else if (pane == SCITE_PANE_OUTPUT) {
+    state = &_outputLayout;
+  } else {
+    return SCITE_ERR_INVALID_ARG;
+  }
+
+  double viewportW = rect->viewport_w;
+  double viewportH = rect->viewport_h;
+  if ((viewportW <= 0.0 || viewportH <= 0.0) && self.contentView != nil) {
+    const NSRect bounds = self.contentView.bounds;
+    if (viewportW <= 0.0) {
+      viewportW = bounds.size.width;
+    }
+    if (viewportH <= 0.0) {
+      viewportH = bounds.size.height;
+    }
+  }
+
+  const double left = MAX(0.0, rect->x);
+  const double top = MAX(0.0, rect->y);
+  const double right = MAX(0.0, viewportW - (rect->x + rect->width));
+  const double bottom = MAX(0.0, viewportH - (rect->y + rect->height));
+  state->insets = NSEdgeInsetsMake(top, left, bottom, right);
+  state->has_rect = true;
+  state->visible = (visible == YES);
+
+  [self applyLayout];
+  return SCITE_OK;
+}
+
+- (SciteStatus)focusPane:(ScitePane)pane {
+  ScintillaView *target = nil;
+  if (pane == SCITE_PANE_EDITOR) {
+    target = self.editorView;
+  } else if (pane == SCITE_PANE_OUTPUT) {
+    target = self.outputView;
+  } else {
+    return SCITE_ERR_INVALID_ARG;
+  }
+  if (!target) {
+    return SCITE_ERR_INTERNAL;
+  }
+
+  self.editorFocused = (pane == SCITE_PANE_EDITOR);
+  self.outputFocused = (pane == SCITE_PANE_OUTPUT);
+
+  if (self.window) {
+    [self.window makeFirstResponder:[target content]];
+  }
+  return SCITE_OK;
+}
+
+- (void)contentViewFrameDidChange:(__unused NSNotification *)note {
+  if (![NSThread isMainThread] || !self.alive) {
+    return;
+  }
+  [self applyLayout];
+}
+
+- (void)updateFocusFromResponder:(NSResponder *)responder {
+  BOOL isEditor = NO;
+  BOOL isOutput = NO;
+  if ([responder isKindOfClass:[NSView class]]) {
+    NSView *v = (NSView *)responder;
+    if (self.editorView != nil &&
+        (v == self.editorView || [v isDescendantOf:self.editorView])) {
+      isEditor = YES;
+    } else if (self.outputView != nil &&
+               (v == self.outputView || [v isDescendantOf:self.outputView])) {
+      isOutput = YES;
+    }
+  }
+  self.editorFocused = isEditor;
+  self.outputFocused = isOutput;
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
+  if (context == kFirstResponderKVOContext && object == self.window &&
+      [keyPath isEqualToString:@"firstResponder"]) {
+    NSResponder *fr = change[NSKeyValueChangeNewKey];
+    if (fr == (id)[NSNull null]) {
+      fr = nil;
+    }
+    [self updateFocusFromResponder:fr];
+    return;
+  }
+  [super observeValueForKeyPath:keyPath
+                       ofObject:object
+                         change:change
+                        context:context];
+}
+
+- (void)notification:(SCNotification *)notification {
+  if (!self.alive || !notification || !self.notifyFn) {
+    return;
+  }
+  self.notifyFn(self.notifyCtx, notification);
+}
+
+- (SciteStatus)presentOpenDialogForHost:(scite_host::SciTEHostImpl *)impl {
+  if (!impl) {
+    return SCITE_ERR_INVALID_ARG;
+  }
+  NSOpenPanel *panel = [NSOpenPanel openPanel];
+  panel.canChooseFiles = YES;
+  panel.canChooseDirectories = NO;
+  panel.allowsMultipleSelection = NO;
+
+  __weak SciteMacHostBridge *weakSelf = self;
+  auto handleResult = ^(NSModalResponse result) {
+    SciteMacHostBridge *strongSelf = weakSelf;
+    if (!strongSelf || !strongSelf.alive) {
+      return;
+    }
+    if (result == NSModalResponseOK && panel.URL != nil) {
+      const char *utf8 = panel.URL.path.UTF8String;
+      if (utf8 && utf8[0] != '\0') {
+        impl->open_path(utf8);
+      }
+    }
+    if (strongSelf.window && strongSelf.editorView) {
+      [strongSelf.window makeFirstResponder:[strongSelf.editorView content]];
+    }
+  };
+
+  if (self.window && self.window.isVisible) {
+    [panel beginSheetModalForWindow:self.window
+                  completionHandler:handleResult];
+  } else {
+    handleResult([panel runModal]);
+  }
+  return SCITE_OK;
+}
+
+- (SciteStatus)presentSaveDialogForHost:(scite_host::SciTEHostImpl *)impl {
+  if (!impl) {
+    return SCITE_ERR_INVALID_ARG;
+  }
+  NSSavePanel *panel = [NSSavePanel savePanel];
+  panel.canCreateDirectories = YES;
+
+  __weak SciteMacHostBridge *weakSelf = self;
+  auto handleResult = ^(NSModalResponse result) {
+    SciteMacHostBridge *strongSelf = weakSelf;
+    if (!strongSelf || !strongSelf.alive) {
+      return;
+    }
+    if (result == NSModalResponseOK && panel.URL != nil) {
+      const char *utf8 = panel.URL.path.UTF8String;
+      if (utf8 && utf8[0] != '\0') {
+        impl->save_as_path(utf8);
+      }
+    }
+    if (strongSelf.window && strongSelf.editorView) {
+      [strongSelf.window makeFirstResponder:[strongSelf.editorView content]];
+    }
+  };
+
+  if (self.window && self.window.isVisible) {
+    [panel beginSheetModalForWindow:self.window
+                  completionHandler:handleResult];
+  } else {
+    handleResult([panel runModal]);
+  }
+  return SCITE_OK;
+}
+
+@end
+
+namespace scite_host {
+
+namespace {
+
+class MacOSPlatformBackend final : public PlatformBackend {
+public:
+  MacOSPlatformBackend() : alive_(std::make_shared<std::atomic<bool>>(true)) {}
+
+  ~MacOSPlatformBackend() override {
+    alive_->store(false);
+    destroy_views();
+  }
+
+  bool create_views(NotifyFn notify, void *ctx, GUI::ScintillaWindow &wEditor,
+                    GUI::ScintillaWindow &wOutput) override {
+    @autoreleasepool {
+      @try {
+        bridge_ = [[SciteMacHostBridge alloc] init];
+        if (!bridge_ || ![bridge_ createViewsWithNotify:notify ctx:ctx]) {
+          bridge_ = nil;
+          return false;
+        }
+        wEditor.SetScintilla((__bridge void *)bridge_.editorView);
+        wOutput.SetScintilla((__bridge void *)bridge_.outputView);
+        return wEditor.CanCall() && wOutput.CanCall();
+      } @catch (__unused NSException *ex) {
+        bridge_ = nil;
+        return false;
+      }
+    }
+  }
+
+  void destroy_views() noexcept override {
+    alive_->store(false);
+    @autoreleasepool {
+      @try {
+        if (bridge_) {
+          [bridge_ destroyViews];
+          bridge_ = nil;
+        }
+      } @catch (__unused NSException *ex) {
+        bridge_ = nil;
+      }
+    }
+  }
+
+  SciteStatus attach(const ScitePlatformWindow *window) override {
+    if (!window) {
+      return SCITE_ERR_INVALID_ARG;
+    }
+    if (window->kind != SCITE_PLATFORM_MACOS) {
+      return SCITE_ERR_UNSUPPORTED;
+    }
+    if (!window->handle.macos.ns_window) {
+      return SCITE_ERR_INVALID_ARG;
+    }
+    if (!bridge_) {
+      return SCITE_ERR_INTERNAL;
+    }
+    @autoreleasepool {
+      @try {
+        NSWindow *nsWin = (__bridge NSWindow *)window->handle.macos.ns_window;
+        NSView *webView = window->handle.macos.wk_webview
+                              ? (__bridge NSView *)window->handle.macos.wk_webview
+                              : nil;
+        return [bridge_ attachWindow:nsWin webView:webView];
+      } @catch (__unused NSException *ex) {
+        return SCITE_ERR_INTERNAL;
+      }
+    }
+  }
+
+  SciteStatus detach() override {
+    if (!bridge_) {
+      return SCITE_OK;
+    }
+    @autoreleasepool {
+      @try {
+        return [bridge_ detachWindow];
+      } @catch (__unused NSException *ex) {
+        return SCITE_ERR_INTERNAL;
+      }
+    }
+  }
+
+  SciteStatus set_pane_rect(ScitePane pane, const SciteRect *rect,
+                            bool visible) override {
+    if (!bridge_) {
+      return SCITE_ERR_INTERNAL;
+    }
+    @autoreleasepool {
+      @try {
+        return [bridge_ setPane:pane rect:rect visible:(visible ? YES : NO)];
+      } @catch (__unused NSException *ex) {
+        return SCITE_ERR_INTERNAL;
+      }
+    }
+  }
+
+  SciteStatus focus_pane(ScitePane pane) override {
+    if (!bridge_) {
+      return SCITE_ERR_INTERNAL;
+    }
+    @autoreleasepool {
+      @try {
+        return [bridge_ focusPane:pane];
+      } @catch (__unused NSException *ex) {
+        return SCITE_ERR_INTERNAL;
+      }
+    }
+  }
+
+  void post_on_main_thread(int cmd, Worker *pWorker,
+                           SciTEBase *owner) override {
+    if (!owner) {
+      return;
+    }
+    std::shared_ptr<std::atomic<bool>> alive = alive_;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!alive->load()) {
+        return;
+      }
+      @try {
+        owner->WorkerCommand(cmd, pWorker);
+      } @catch (__unused NSException *ex) {
+      }
+    });
+  }
+
+  bool is_main_thread() const noexcept override {
+    return [NSThread isMainThread] == YES;
+  }
+
+  std::string default_app_data_dir() const override {
+    return platform_default_scite_app_dir();
+  }
+
+  SciteStatus open_dialog(SciTEBase *owner) override {
+    if (!bridge_ || !owner) {
+      return SCITE_ERR_INVALID_ARG;
+    }
+    auto *impl = dynamic_cast<SciTEHostImpl *>(owner);
+    if (!impl) {
+      return SCITE_ERR_INVALID_ARG;
+    }
+    @autoreleasepool {
+      @try {
+        return [bridge_ presentOpenDialogForHost:impl];
+      } @catch (__unused NSException *ex) {
+        return SCITE_ERR_INTERNAL;
+      }
+    }
+  }
+
+  SciteStatus save_dialog(SciTEBase *owner) override {
+    if (!bridge_ || !owner) {
+      return SCITE_ERR_INVALID_ARG;
+    }
+    auto *impl = dynamic_cast<SciTEHostImpl *>(owner);
+    if (!impl) {
+      return SCITE_ERR_INVALID_ARG;
+    }
+    @autoreleasepool {
+      @try {
+        return [bridge_ presentSaveDialogForHost:impl];
+      } @catch (__unused NSException *ex) {
+        return SCITE_ERR_INTERNAL;
+      }
+    }
+  }
+
+private:
+  std::shared_ptr<std::atomic<bool>> alive_;
+  SciteMacHostBridge *bridge_ = nil;
+};
+
+} // namespace
+
+std::unique_ptr<PlatformBackend> create_platform_backend() {
+  return std::make_unique<MacOSPlatformBackend>();
+}
+
+} // namespace scite_host
