@@ -5,7 +5,7 @@ Cross-platform desktop implementation of SciTE built around the original Scintil
 ## Language
 
 **Native Editor Host**:
-The platform-specific editing view (Cocoa on macOS, Win32 on Windows, GTK on Linux) that embeds Scintilla, owns the document buffer, and exposes a narrow C-compatible boundary to Rust.
+The platform-specific native host (Cocoa on macOS, Win32 on Windows, GTK on Linux) that embeds Scintilla for both the editor and output pane, owns the document buffer, and exposes a narrow C-compatible boundary to Rust.
 _Avoid_: JS editor, WebView editor, editor wrapper
 
 **Classic SciTE Mode**:
