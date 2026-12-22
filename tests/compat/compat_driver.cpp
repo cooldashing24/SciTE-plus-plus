@@ -5,9 +5,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
 #include <thread>
 #include <vector>
 
@@ -23,19 +25,52 @@ constexpr uint32_t kSciGetLength = 2006;
 constexpr uint32_t kSciGetCurrentPos = 2008;
 constexpr uint32_t kSciGetStyleAt = 2010;
 constexpr uint32_t kSciGotoPos = 2025;
+constexpr uint32_t kSciGetViewWS = 2020;
 constexpr uint32_t kSciMarkerAdd = 2043;
 constexpr uint32_t kSciMarkerGet = 2046;
+constexpr uint32_t kSciGetTabWidth = 2121;
+constexpr uint32_t kSciGetUseTabs = 2125;
+constexpr uint32_t kSciGetIndentationGuides = 2133;
+constexpr uint32_t kSciGetReadOnly = 2140;
 constexpr uint32_t kSciGetSelectionStart = 2143;
 constexpr uint32_t kSciGetSelectionEnd = 2145;
 constexpr uint32_t kSciSetSel = 2160;
+constexpr uint32_t kSciLineFromPosition = 2166;
 constexpr uint32_t kSciPositionFromLine = 2167;
 constexpr uint32_t kSciSetText = 2181;
 constexpr uint32_t kSciGetText = 2182;
 constexpr uint32_t kSciGetFoldLevel = 2223;
 constexpr uint32_t kSciGetFoldExpanded = 2230;
 constexpr uint32_t kSciToggleFold = 2231;
+constexpr uint32_t kSciGetMarginWidthN = 2243;
+constexpr uint32_t kSciGetWrapMode = 2269;
+constexpr uint32_t kSciGetViewEOL = 2355;
 constexpr uint32_t kSciColourise = 4003;
 constexpr uint32_t kSciGetLexerLanguage = 4012;
+constexpr uint32_t kSciGetEOLMode = 2030;
+
+// SciTE command IDs (from third_party/scite/src/SciTE.h).
+constexpr int32_t kIdmSplitVertical = 401;
+constexpr int32_t kIdmViewSpace = 402;
+constexpr int32_t kIdmViewEOL = 403;
+constexpr int32_t kIdmViewGuides = 404;
+constexpr int32_t kIdmSelMargin = 405;
+constexpr int32_t kIdmFoldMargin = 406;
+constexpr int32_t kIdmLineNumberMargin = 407;
+constexpr int32_t kIdmViewToolbar = 408;
+constexpr int32_t kIdmToggleOutput = 409;
+constexpr int32_t kIdmViewTabbar = 410;
+constexpr int32_t kIdmViewStatusbar = 411;
+constexpr int32_t kIdmWrap = 414;
+constexpr int32_t kIdmWrapOutput = 415;
+constexpr int32_t kIdmReadOnly = 416;
+constexpr int32_t kIdmClearOutput = 420;
+constexpr int32_t kIdmEolCRLF = 430;
+constexpr int32_t kIdmEolCR = 431;
+constexpr int32_t kIdmEolLF = 432;
+constexpr int32_t kIdmMonoFont = 450;
+constexpr int32_t kIdmBuffer = 1200;
+constexpr int32_t kIdmLanguage = 1400;
 
 constexpr intptr_t kBookmarkMask = (1 << 1); // SciTEBase::markerBookmark = 1
 
@@ -96,6 +131,12 @@ struct OwnedEventLog {
   size_t cursor_events = 0;
   SciteCursorStatusPayload last_cursor{};
 
+  size_t chrome_events = 0;
+  SciteChromeVisibilityPayload last_chrome{};
+
+  size_t menu_state_events = 0;
+  std::map<int32_t, SciteMenuStatePayload> menu_states;
+
   size_t error_events = 0;
   SciteStatus last_error_code = SCITE_OK;
   std::string last_error_msg;
@@ -144,6 +185,14 @@ struct OwnedEventLog {
     case SCITE_EV_CURSOR_STATUS:
       ++self->cursor_events;
       self->last_cursor = ev->data.cursor_status;
+      break;
+    case SCITE_EV_CHROME_VISIBILITY:
+      ++self->chrome_events;
+      self->last_chrome = ev->data.chrome_visibility;
+      break;
+    case SCITE_EV_MENU_STATE_CHANGED:
+      ++self->menu_state_events;
+      self->menu_states[ev->data.menu_state.menu_id] = ev->data.menu_state;
       break;
     case SCITE_EV_ERROR:
       ++self->error_events;
@@ -1080,6 +1129,351 @@ void test_slice_8_cursor_status_events(const char *scite_props_dir) {
   scite_host_destroy(host);
 }
 
+intptr_t send_get(SciteHost *host, ScitePane pane, uint32_t msg,
+                  uintptr_t wparam = 0, intptr_t lparam = 0) {
+  intptr_t out = 0;
+  CHECK(scite_host_send_message(host, pane, msg, wparam, lparam, &out) ==
+        SCITE_OK);
+  return out;
+}
+
+std::string localize_str(SciteHost *host, const char *key) {
+  size_t needed = 0;
+  if (scite_host_localize_string(host, key, nullptr, 0, &needed) != SCITE_OK ||
+      needed == 0) {
+    return {};
+  }
+  std::string buf(needed, '\0');
+  if (scite_host_localize_string(host, key, buf.data(), buf.size(), &needed) !=
+      SCITE_OK) {
+    return {};
+  }
+  buf.resize(needed > 0 ? needed - 1 : 0);
+  return buf;
+}
+
+void test_slice_9_commands_and_menu_state(const char *scite_props_dir) {
+  std::cout << "[Slice 9] execute_command_id toggles, menu state sync, "
+               "menu.language, EXC-004\n";
+
+  OwnedEventLog log;
+  SciteHost *host = nullptr;
+  SciteHostConfig cfg =
+      make_config(scite_props_dir, nullptr, &OwnedEventLog::callback, &log);
+  CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+  // Initial CheckMenus() ran during initialise()
+  CHECK(log.menu_state_events > 0);
+  CHECK(log.menu_states.count(kIdmWrap) == 1);
+  CHECK(log.menu_states.count(kIdmReadOnly) == 1);
+
+  // Verify EXC-004: upstream imports.exclude (including rust) is untouched
+  const std::string imports_exclude = get_property_str(host, "imports.exclude");
+  CHECK(imports_exclude.find("rust") != std::string::npos);
+
+  // Invalid / out-of-range command IDs rejected
+  CHECK(scite_host_execute_command_id(host, 0) == SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_execute_command_id(host, -42) == SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_execute_command_id(host, 999) == SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_execute_command_id(host, kIdmBuffer + 99) ==
+        SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_execute_command_id(host, kIdmLanguage + 99) ==
+        SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_execute_command_id(host, 2000) == SCITE_ERR_INVALID_ARG);
+
+  // Toggle options and verify both Scintilla state and menu state event
+  const bool wrap_before = log.menu_states[kIdmWrap].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmWrap) == SCITE_OK);
+  CHECK(log.menu_states[kIdmWrap].checked == !wrap_before);
+  CHECK(log.menu_states[kIdmWrap].enabled == true);
+  CHECK((send_get(host, SCITE_PANE_EDITOR, kSciGetWrapMode) != 0) ==
+        !wrap_before);
+  CHECK(scite_host_execute_command_id(host, kIdmWrap) == SCITE_OK);
+  CHECK(log.menu_states[kIdmWrap].checked == wrap_before);
+
+  const bool wrap_out_before = log.menu_states[kIdmWrapOutput].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmWrapOutput) == SCITE_OK);
+  CHECK(log.menu_states[kIdmWrapOutput].checked == !wrap_out_before);
+  CHECK((send_get(host, SCITE_PANE_OUTPUT, kSciGetWrapMode) != 0) ==
+        !wrap_out_before);
+
+  const bool ln_before = log.menu_states[kIdmLineNumberMargin].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmLineNumberMargin) == SCITE_OK);
+  CHECK(log.menu_states[kIdmLineNumberMargin].checked == !ln_before);
+
+  const bool ws_before = log.menu_states[kIdmViewSpace].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmViewSpace) == SCITE_OK);
+  CHECK(log.menu_states[kIdmViewSpace].checked == !ws_before);
+  CHECK((send_get(host, SCITE_PANE_EDITOR, kSciGetViewWS) != 0) == !ws_before);
+
+  const bool eol_before = log.menu_states[kIdmViewEOL].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmViewEOL) == SCITE_OK);
+  CHECK(log.menu_states[kIdmViewEOL].checked == !eol_before);
+  CHECK((send_get(host, SCITE_PANE_EDITOR, kSciGetViewEOL) != 0) ==
+        !eol_before);
+
+  const bool guides_before = log.menu_states[kIdmViewGuides].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmViewGuides) == SCITE_OK);
+  CHECK(log.menu_states[kIdmViewGuides].checked == !guides_before);
+  CHECK((send_get(host, SCITE_PANE_EDITOR, kSciGetIndentationGuides) != 0) ==
+        !guides_before);
+
+  const bool selm_before = log.menu_states[kIdmSelMargin].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmSelMargin) == SCITE_OK);
+  CHECK(log.menu_states[kIdmSelMargin].checked == !selm_before);
+  CHECK((send_get(host, SCITE_PANE_EDITOR, kSciGetMarginWidthN, 1) > 0) ==
+        !selm_before);
+
+  const bool foldm_before = log.menu_states[kIdmFoldMargin].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmFoldMargin) == SCITE_OK);
+  CHECK(log.menu_states[kIdmFoldMargin].checked == !foldm_before);
+
+  const bool ro_before = log.menu_states[kIdmReadOnly].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmReadOnly) == SCITE_OK);
+  CHECK(log.menu_states[kIdmReadOnly].checked == !ro_before);
+  CHECK(log.menu_states[kIdmReadOnly].enabled == true);
+  CHECK((send_get(host, SCITE_PANE_EDITOR, kSciGetReadOnly) != 0) == !ro_before);
+  CHECK(scite_host_execute_command_id(host, kIdmReadOnly) == SCITE_OK);
+  CHECK(log.menu_states[kIdmReadOnly].checked == ro_before);
+
+  // EOL mode commands
+  CHECK(scite_host_execute_command_id(host, kIdmEolCRLF) == SCITE_OK);
+  CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetEOLMode) == 0);
+  CHECK(log.last_active_buf.eol_mode == "CRLF");
+  CHECK(scite_host_execute_command_id(host, kIdmEolCR) == SCITE_OK);
+  CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetEOLMode) == 1);
+  CHECK(log.last_active_buf.eol_mode == "CR");
+  CHECK(scite_host_execute_command_id(host, kIdmEolLF) == SCITE_OK);
+  CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetEOLMode) == 2);
+  CHECK(log.last_active_buf.eol_mode == "LF");
+
+  // Monospace font toggle
+  const bool mono_before = log.menu_states[kIdmMonoFont].checked;
+  CHECK(scite_host_execute_command_id(host, kIdmMonoFont) == SCITE_OK);
+  CHECK(log.menu_states[kIdmMonoFont].checked == !mono_before);
+
+  // Clear output pane
+  CHECK(scite_host_send_message(host, SCITE_PANE_OUTPUT, kSciSetText, 0,
+                                reinterpret_cast<intptr_t>("build output\n"),
+                                nullptr) == SCITE_OK);
+  CHECK(send_get(host, SCITE_PANE_OUTPUT, kSciGetLength) > 0);
+  CHECK(scite_host_execute_command_id(host, kIdmClearOutput) == SCITE_OK);
+  CHECK(send_get(host, SCITE_PANE_OUTPUT, kSciGetLength) == 0);
+
+  // Chrome visibility events
+  const size_t chrome_before = log.chrome_events;
+  CHECK(scite_host_execute_command_id(host, kIdmViewToolbar) == SCITE_OK);
+  CHECK(scite_host_execute_command_id(host, kIdmViewTabbar) == SCITE_OK);
+  CHECK(scite_host_execute_command_id(host, kIdmViewStatusbar) == SCITE_OK);
+  CHECK(scite_host_execute_command_id(host, kIdmToggleOutput) == SCITE_OK);
+  CHECK(scite_host_execute_command_id(host, kIdmSplitVertical) == SCITE_OK);
+  CHECK(log.chrome_events >= chrome_before + 5);
+
+  // Verify menu.language expansion and select Python via IDM_LANGUAGE + j
+  const std::string menu_lang = get_property_str(host, "menu.language");
+  CHECK(!menu_lang.empty());
+  CHECK(menu_lang.find("|py|") != std::string::npos);
+
+  int32_t python_idx = -1;
+  size_t pos = 0;
+  int32_t idx = 0;
+  while (pos < menu_lang.size()) {
+    const size_t p1 = menu_lang.find('|', pos);
+    if (p1 == std::string::npos) break;
+    const size_t p2 = menu_lang.find('|', p1 + 1);
+    if (p2 == std::string::npos) break;
+    const size_t p3 = menu_lang.find('|', p2 + 1);
+    if (p3 == std::string::npos) break;
+    const std::string label = menu_lang.substr(pos, p1 - pos);
+    const std::string ext = menu_lang.substr(p1 + 1, p2 - p1 - 1);
+    if (ext == "py" || label.find("Python") != std::string::npos) {
+      python_idx = idx;
+      break;
+    }
+    pos = p3 + 1;
+    ++idx;
+  }
+  CHECK(python_idx >= 0);
+  if (python_idx >= 0) {
+    CHECK(scite_host_execute_command_id(host, kIdmLanguage + python_idx) ==
+          SCITE_OK);
+    CHECK(get_lexer_language(host, SCITE_PANE_EDITOR) == "python");
+  }
+
+  scite_host_destroy(host);
+}
+
+void test_slice_10_abi_stubs_and_security(const char *scite_props_dir) {
+  std::cout << "[Slice 10] export_as (5 formats), save_copy, goto_line, "
+               "set_tab_size, set_parameters, localize_string, request_quit, "
+               "negative & security checks\n";
+
+  ScopedTempDir tmp("scitepp-stubs");
+  const fs::path user_home = tmp.root / "user";
+  const fs::path global_home = tmp.root / "global";
+  fs::create_directories(user_home);
+  // Copy/point localization test via custom global dir with locale.properties
+  write_file(global_home / "SciTEGlobal.properties",
+             "locale.properties=locale.properties\n"
+             "buffers=5\n");
+  write_file(global_home / "locale.properties",
+             "File=Fichier\n"
+             "Save=Enregistrer\n");
+
+  const std::string sample_src =
+      "int main() {\n"
+      "    int x = 1;\n"
+      "    int y = 2;\n"
+      "    return x + y;\n"
+      "}\n";
+
+  // 1. Export all 5 formats + save_copy + goto_line + set_tab_size +
+  //    set_parameters + request_quit using full SciTE properties
+  {
+    SciteHost *host = nullptr;
+    SciteHostConfig cfg = make_config(scite_props_dir, nullptr);
+    CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+    // Initially clean -> request_quit allows quit
+    bool allow_quit = false;
+    CHECK(scite_host_request_quit(host, nullptr) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_request_quit(host, &allow_quit) == SCITE_OK);
+    CHECK(allow_quit == true);
+
+    const fs::path orig_file = tmp.root / "orig.cpp";
+    write_file(orig_file, sample_src);
+    CHECK(scite_host_open_path(host, orig_file.string().c_str()) == SCITE_OK);
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciColourise, 0, -1,
+                                  nullptr) == SCITE_OK);
+
+    // Edit to mark dirty -> request_quit returns false (non-destructively)
+    CHECK(scite_host_send_message(host, SCITE_PANE_EDITOR, kSciSetText, 0,
+                                  reinterpret_cast<intptr_t>(
+                                      (sample_src + "// dirty\n").c_str()),
+                                  nullptr) == SCITE_OK);
+    CHECK(scite_host_request_quit(host, &allow_quit) == SCITE_OK);
+    CHECK(allow_quit == false);
+    // Buffer still intact after request_quit
+    CHECK(get_editor_text(host).find("// dirty") != std::string::npos);
+
+    // save_copy writes copy without resetting dirty flag
+    CHECK(scite_host_save_copy(host, nullptr) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_save_copy(host, "") == SCITE_ERR_INVALID_ARG);
+    const fs::path copy_file = tmp.root / "copy.cpp";
+    CHECK(scite_host_save_copy(host, copy_file.string().c_str()) == SCITE_OK);
+    CHECK(read_file(copy_file).find("// dirty") != std::string::npos);
+    CHECK(scite_host_request_quit(host, &allow_quit) == SCITE_OK);
+    CHECK(allow_quit == false);
+
+    // export_as: all 5 formats
+    const struct {
+      SciteExportFormat fmt;
+      const char *name;
+    } formats[] = {
+        {SCITE_EXPORT_HTML, "out.html"},
+        {SCITE_EXPORT_PDF, "out.pdf"},
+        {SCITE_EXPORT_RTF, "out.rtf"},
+        {SCITE_EXPORT_TEX, "out.tex"},
+        {SCITE_EXPORT_XML, "out.xml"},
+    };
+    for (const auto &entry : formats) {
+      const fs::path out_path = tmp.root / entry.name;
+      CHECK(scite_host_export_as(host, entry.fmt, out_path.string().c_str()) ==
+            SCITE_OK);
+      CHECK(fs::exists(out_path));
+      CHECK(fs::file_size(out_path) > 0);
+    }
+    // Negative export_as checks
+    CHECK(scite_host_export_as(host, static_cast<SciteExportFormat>(99),
+                               (tmp.root / "bad.out").string().c_str()) ==
+          SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_export_as(host, SCITE_EXPORT_HTML, nullptr) ==
+          SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_export_as(host, SCITE_EXPORT_HTML, "") ==
+          SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_export_as(
+              host, SCITE_EXPORT_HTML,
+              (tmp.root / "no_such_dir" / "bad.html").string().c_str()) ==
+          SCITE_ERR_IO);
+
+    // goto_line (1-based, plus clamping and invalid args)
+    CHECK(scite_host_goto_line(host, 0) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_goto_line(host, -5) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_goto_line(host, 4) == SCITE_OK);
+    const intptr_t cur_pos = get_caret_pos(host);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciLineFromPosition,
+                   static_cast<uintptr_t>(cur_pos)) == 3);
+    CHECK(scite_host_goto_line(host, 99999) == SCITE_OK);
+
+    // set_tab_size
+    CHECK(scite_host_set_tab_size(host, 0, false) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_set_tab_size(host, -1, false) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_set_tab_size(host, 65, true) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_set_tab_size(host, 2, false) == SCITE_OK);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetTabWidth) == 2);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetUseTabs) == 0);
+    CHECK(scite_host_set_tab_size(host, 8, true) == SCITE_OK);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetTabWidth) == 8);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetUseTabs) == 1);
+
+    // set_parameters
+    CHECK(scite_host_set_parameters(host, nullptr, 1) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_set_parameters(host, nullptr, 0) == SCITE_OK);
+    CHECK(scite_host_set_parameters(host, nullptr, 257) ==
+          SCITE_ERR_INVALID_ARG);
+    const SciteKeyValue pairs[] = {
+        {"1", "param-one"},
+        {"custom.param", "hello-world"},
+        {nullptr, "ignored"},
+        {"empty.val", nullptr},
+    };
+    CHECK(scite_host_set_parameters(host, pairs, 4) == SCITE_OK);
+    CHECK(get_property_str(host, "1") == "param-one");
+    CHECK(get_property_str(host, "custom.param") == "hello-world");
+    CHECK(get_property_str(host, "empty.val").empty());
+
+    // Security checks: open_path rejects directory and FIFO
+    CHECK(scite_host_open_path(host, tmp.root.string().c_str()) == SCITE_ERR_IO);
+    const fs::path fifo_path = tmp.root / "test.fifo";
+    if (mkfifo(fifo_path.c_str(), 0600) == 0) {
+      CHECK(scite_host_open_path(host, fifo_path.string().c_str()) ==
+            SCITE_ERR_IO);
+    }
+
+    // Security checks: set_language rejects >64 chars and disallowed chars
+    CHECK(scite_host_set_language(host, "cpp\ninjected=1") ==
+          SCITE_ERR_INVALID_ARG);
+    const std::string too_long(65, 'a');
+    CHECK(scite_host_set_language(host, too_long.c_str()) ==
+          SCITE_ERR_INVALID_ARG);
+
+    scite_host_destroy(host);
+  }
+
+  // 2. localize_string with locale.properties
+  {
+    const std::string g_s = global_home.string();
+    const std::string u_s = user_home.string();
+    SciteHost *host = nullptr;
+    SciteHostConfig cfg = make_config(g_s.c_str(), u_s.c_str());
+    CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+    CHECK(scite_host_localize_string(host, nullptr, nullptr, 0, nullptr) ==
+          SCITE_ERR_INVALID_ARG);
+    CHECK(localize_str(host, "File") == "Fichier");
+    CHECK(localize_str(host, "Save") == "Enregistrer");
+    CHECK(localize_str(host, "UntranslatedKey") == "UntranslatedKey");
+
+    char tiny[3]{};
+    size_t needed = 0;
+    CHECK(scite_host_localize_string(host, "File", tiny, sizeof(tiny),
+                                     &needed) == SCITE_ERR_INVALID_ARG);
+    CHECK(needed == std::string("Fichier").size() + 1);
+
+    scite_host_destroy(host);
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1094,6 +1488,8 @@ int main(int argc, char **argv) {
     test_slice_6_replace_text(scite_props_dir);
     test_slice_7_session_round_trip(scite_props_dir);
     test_slice_8_cursor_status_events(scite_props_dir);
+    test_slice_9_commands_and_menu_state(scite_props_dir);
+    test_slice_10_abi_stubs_and_security(scite_props_dir);
   } else {
     std::cerr << "FAIL: missing scite/src properties directory argument\n";
     ++g_failures;

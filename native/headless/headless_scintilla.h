@@ -104,6 +104,9 @@ protected:
       const Scintilla::Internal::SelectionText &selectedText) override;
   void SetMouseCapture(bool on) override;
   bool HaveMouseCapture() override;
+  bool FineTickerRunning(TickReason reason) override;
+  void FineTickerStart(TickReason reason, int millis, int tolerance) override;
+  void FineTickerCancel(TickReason reason) override;
   std::string UTF8FromEncoded(std::string_view encoded) const override;
   std::string EncodedFromUTF8(std::string_view utf8) const override;
   Scintilla::sptr_t DefWndProc(Scintilla::Message iMessage,
