@@ -62,6 +62,9 @@ static void check_contract_types(void) {
   SciteStatus (*fn_prop)(SciteHost *, const char *, char *, size_t, size_t *) = scite_host_get_property;
   SciteStatus (*fn_save_session)(SciteHost *, const char *) = scite_host_save_session;
   SciteStatus (*fn_load_session)(SciteHost *, const char *) = scite_host_load_session;
+  SciteStatus (*fn_set_indent)(SciteHost *, int32_t, int32_t, bool) = scite_host_set_indentation;
+  SciteStatus (*fn_set_out_size)(SciteHost *, bool, int32_t) = scite_host_set_output_size;
+  SciteStatus (*fn_get_prefs)(SciteHost *, SciteUiPrefs *) = scite_host_get_ui_prefs;
   const char *(*fn_last_err)(const SciteHost *) = scite_host_last_error;
 
   (void)fn_create;
@@ -79,6 +82,9 @@ static void check_contract_types(void) {
   (void)fn_prop;
   (void)fn_save_session;
   (void)fn_load_session;
+  (void)fn_set_indent;
+  (void)fn_set_out_size;
+  (void)fn_get_prefs;
   (void)fn_last_err;
 }
 

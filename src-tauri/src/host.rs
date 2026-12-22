@@ -11,7 +11,7 @@ use std::mem::size_of;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -73,6 +73,62 @@ unsafe extern "C" fn on_scite_event(ev: *const SciteEvent, user_data: *mut c_voi
     }));
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPrefs {
+    pub tab_width: i32,
+    pub indent_size: i32,
+    pub use_tabs: bool,
+    pub split_vertical: bool,
+    pub show_output: bool,
+    pub output_height: i32,
+    pub output_width: i32,
+}
+
+impl From<ffi::SciteUiPrefs> for UiPrefs {
+    fn from(p: ffi::SciteUiPrefs) -> Self {
+        Self {
+            tab_width: p.tab_width,
+            indent_size: p.indent_size,
+            use_tabs: p.use_tabs,
+            split_vertical: p.split_vertical,
+            show_output: p.show_output,
+            output_height: p.output_height,
+            output_width: p.output_width,
+        }
+    }
+}
+
+pub fn open_tabsize_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("tabsize") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        "tabsize",
+        WebviewUrl::App("index.html?dialog=tabsize".into()),
+    )
+    .title("Indentation Settings")
+    .inner_size(340.0, 260.0)
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .center();
+
+    if let Some(parent) = app.get_webview_window("main") {
+        builder = builder
+            .parent(&parent)
+            .map_err(|e| format!("failed to attach dialog parent window: {e}"))?;
+    }
+    builder
+        .build()
+        .map(|_| ())
+        .map_err(|e| format!("failed to open Indentation Settings dialog: {e}"))
+}
+
 fn emit_owned_event(app: &AppHandle, event: &OwnedSciteEvent) {
     match event {
         OwnedSciteEvent::TabListChanged(p) => {
@@ -109,6 +165,17 @@ fn emit_owned_event(app: &AppHandle, event: &OwnedSciteEvent) {
             let _ = app.emit("scite-menu-state", p);
         }
         OwnedSciteEvent::OpenChildDialog(id) => {
+            if *id == 2 {
+                if let Err(err) = open_tabsize_window(app) {
+                    let _ = app.emit(
+                        "scite-error",
+                        crate::events::HostError {
+                            code: -1,
+                            message: err,
+                        },
+                    );
+                }
+            }
             let _ = app.emit("scite-open-dialog", *id);
         }
         OwnedSciteEvent::JobStateChanged(p) => {
@@ -345,6 +412,64 @@ impl HostManager {
             )
         })?;
         Ok(self.snapshot().chrome.show_output)
+    }
+
+    pub fn toggle_split_vertical(&self, app: &AppHandle) -> Result<bool, String> {
+        self.with_host(app, |raw| unsafe {
+            call_checked(
+                raw,
+                ffi::scite_host_execute_command_id(raw, crate::menu::IDM_SPLITVERTICAL),
+            )
+        })?;
+        Ok(self.snapshot().chrome.output_split_vertical)
+    }
+
+    pub fn get_ui_prefs(&self, app: &AppHandle) -> Result<UiPrefs, String> {
+        self.with_host(app, |raw| unsafe {
+            let mut prefs = ffi::SciteUiPrefs::default();
+            call_checked(raw, ffi::scite_host_get_ui_prefs(raw, &mut prefs))?;
+            Ok(UiPrefs::from(prefs))
+        })
+    }
+
+    pub fn set_indentation(
+        &self,
+        app: &AppHandle,
+        tab_width: i32,
+        indent_size: i32,
+        use_tabs: bool,
+    ) -> Result<UiPrefs, String> {
+        if !(1..=64).contains(&tab_width) || !(1..=64).contains(&indent_size) {
+            return Err("tab width and indent size must be between 1 and 64".to_string());
+        }
+        let prefs = self.with_host(app, move |raw| unsafe {
+            call_checked(
+                raw,
+                ffi::scite_host_set_indentation(raw, tab_width, indent_size, use_tabs),
+            )?;
+            let mut out = ffi::SciteUiPrefs::default();
+            call_checked(raw, ffi::scite_host_get_ui_prefs(raw, &mut out))?;
+            Ok(UiPrefs::from(out))
+        })?;
+        let _ = app.emit("scite-ui-prefs-changed", &prefs);
+        Ok(prefs)
+    }
+
+    pub fn set_output_size(
+        &self,
+        app: &AppHandle,
+        vertical_split: bool,
+        size_px: i32,
+    ) -> Result<(), String> {
+        if !(40..=65536).contains(&size_px) {
+            return Err("output size must be between 40 and 65536".to_string());
+        }
+        self.with_host(app, move |raw| unsafe {
+            call_checked(
+                raw,
+                ffi::scite_host_set_output_size(raw, vertical_split, size_px),
+            )
+        })
     }
 
     /// Detach views (removing KVO/notification observers) and destroy `SciteHost`.

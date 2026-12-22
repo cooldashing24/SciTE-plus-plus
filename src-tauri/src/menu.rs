@@ -79,6 +79,7 @@ pub const IDM_EOL_CRLF: i32 = 430;
 pub const IDM_EOL_CR: i32 = 431;
 pub const IDM_EOL_LF: i32 = 432;
 pub const IDM_EOL_CONVERT: i32 = 433;
+pub const IDM_TABSIZE: i32 = 440;
 pub const IDM_MONOFONT: i32 = 450;
 pub const IDM_OPENLOCALPROPERTIES: i32 = 460;
 pub const IDM_OPENUSERPROPERTIES: i32 = 461;
@@ -613,6 +614,14 @@ pub fn build_app_menu(app: &AppHandle, reg: &MenuRegistry) -> tauri::Result<Menu
             &check_item(app, reg, IDM_READONLY, "Read-Only", false, None)?,
             &eol_menu,
             &check_item(app, reg, IDM_MONOFONT, "Use Monospaced Font", false, None)?,
+            &plain_item(
+                app,
+                reg,
+                IDM_TABSIZE,
+                "Change Indentation Settings…",
+                true,
+                None,
+            )?,
             &PredefinedMenuItem::separator(app)?,
             &plain_item(app, reg, IDM_OPENLOCALPROPERTIES, "Open Local Properties", true, None)?,
             &plain_item(

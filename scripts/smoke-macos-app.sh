@@ -53,15 +53,20 @@ expected_cmds = [
     "focus_pane",
     "get_host_state",
     "get_languages",
+    "get_ui_prefs",
     "new_buffer",
     "open_dialog",
     "open_path",
+    "open_tabsize_dialog",
     "save",
     "save_dialog",
+    "set_indentation",
     "set_language",
+    "set_output_size",
     "set_pane_rect",
     "stop_execute",
     "toggle_output",
+    "toggle_split_vertical",
 ]
 
 lib_rs = (root / "src-tauri/src/lib.rs").read_text(encoding="utf-8")

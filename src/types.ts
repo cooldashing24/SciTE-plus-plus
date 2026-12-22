@@ -59,6 +59,16 @@ export interface LanguageEntry {
   extension: string;
 }
 
+export interface UiPrefs {
+  tabWidth: number;
+  indentSize: number;
+  useTabs: boolean;
+  splitVertical: boolean;
+  showOutput: boolean;
+  outputHeight: number;
+  outputWidth: number;
+}
+
 export interface HostSnapshot {
   attached: boolean;
   startupMs: number | null;

@@ -293,6 +293,18 @@ pub struct SciteRect {
     pub viewport_h: f64,
 }
 
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default)]
+pub struct SciteUiPrefs {
+    pub tab_width: i32,
+    pub indent_size: i32,
+    pub use_tabs: bool,
+    pub split_vertical: bool,
+    pub show_output: bool,
+    pub output_height: i32,
+    pub output_width: i32,
+}
+
 extern "C" {
     pub fn scite_host_create(
         config: *const SciteHostConfig,
@@ -343,6 +355,18 @@ extern "C" {
         tab_width: i32,
         use_tabs: bool,
     ) -> i32;
+    pub fn scite_host_set_indentation(
+        host: *mut SciteHost,
+        tab_width: i32,
+        indent_size: i32,
+        use_tabs: bool,
+    ) -> i32;
+    pub fn scite_host_set_output_size(
+        host: *mut SciteHost,
+        vertical_split: bool,
+        size_px: i32,
+    ) -> i32;
+    pub fn scite_host_get_ui_prefs(host: *mut SciteHost, out_prefs: *mut SciteUiPrefs) -> i32;
     pub fn scite_host_set_parameters(
         host: *mut SciteHost,
         pairs: *const SciteKeyValue,
@@ -388,5 +412,6 @@ mod tests {
         assert_eq!((size_of::<SciteMenuStatePayload>(), align_of::<SciteMenuStatePayload>()), (8, 4));
         assert_eq!((size_of::<SciteJobStatePayload>(), align_of::<SciteJobStatePayload>()), (16, 8));
         assert_eq!((size_of::<SciteErrorPayload>(), align_of::<SciteErrorPayload>()), (16, 8));
+        assert_eq!((size_of::<SciteUiPrefs>(), align_of::<SciteUiPrefs>()), (20, 4));
     }
 }

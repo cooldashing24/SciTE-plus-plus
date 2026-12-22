@@ -5,7 +5,7 @@ mod layout;
 mod menu;
 
 use crate::events::HostSnapshot;
-use crate::host::{call_checked, set_pane_rect_raw, HostManager};
+use crate::host::{call_checked, open_tabsize_window, set_pane_rect_raw, HostManager, UiPrefs};
 use crate::layout::{build_scite_rect, parse_pane, PaneRect};
 use crate::menu::{LanguageEntry, MenuRegistry};
 use std::ffi::CString;
@@ -160,6 +160,45 @@ async fn toggle_output(app: AppHandle, host: State<'_, HostManager>) -> Result<b
 }
 
 #[tauri::command]
+async fn toggle_split_vertical(
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<bool, String> {
+    host.toggle_split_vertical(&app)
+}
+
+#[tauri::command]
+async fn get_ui_prefs(app: AppHandle, host: State<'_, HostManager>) -> Result<UiPrefs, String> {
+    host.get_ui_prefs(&app)
+}
+
+#[tauri::command]
+async fn set_indentation(
+    tab_width: i32,
+    indent_size: i32,
+    use_tabs: bool,
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<UiPrefs, String> {
+    host.set_indentation(&app, tab_width, indent_size, use_tabs)
+}
+
+#[tauri::command]
+async fn set_output_size(
+    vertical_split: bool,
+    size_px: i32,
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<(), String> {
+    host.set_output_size(&app, vertical_split, size_px)
+}
+
+#[tauri::command]
+async fn open_tabsize_dialog(app: AppHandle) -> Result<(), String> {
+    open_tabsize_window(&app)
+}
+
+#[tauri::command]
 fn get_host_state(host: State<'_, HostManager>) -> HostSnapshot {
     host.snapshot()
 }
@@ -247,15 +286,20 @@ pub fn run() {
             focus_pane,
             get_host_state,
             get_languages,
+            get_ui_prefs,
             new_buffer,
             open_dialog,
             open_path,
+            open_tabsize_dialog,
             save,
             save_dialog,
+            set_indentation,
             set_language,
+            set_output_size,
             set_pane_rect,
             stop_execute,
             toggle_output,
+            toggle_split_vertical,
         ])
         .build(tauri::generate_context!())
         .expect("error building SciTE++");
@@ -303,15 +347,20 @@ mod tests {
         "focus_pane",
         "get_host_state",
         "get_languages",
+        "get_ui_prefs",
         "new_buffer",
         "open_dialog",
         "open_path",
+        "open_tabsize_dialog",
         "save",
         "save_dialog",
+        "set_indentation",
         "set_language",
+        "set_output_size",
         "set_pane_rect",
         "stop_execute",
         "toggle_output",
+        "toggle_split_vertical",
     ];
 
     fn extract_handler_commands(src: &str) -> Vec<&str> {

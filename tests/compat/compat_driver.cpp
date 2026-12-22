@@ -1693,6 +1693,99 @@ void test_slice_9_posix_jobqueue(const char *scite_props_dir) {
   scite_host_destroy(host);
 }
 
+void test_slice_12_persisted_prefs_and_indentation(const char *scite_props_dir) {
+  std::cout << "[Slice 12] persisted UI preferences, split.vertical, output sizes, and indentation\n";
+
+  ScopedTempDir tmp("scitepp-prefs");
+  const fs::path user_home = tmp.root / "SciTE++ User";
+  const std::string user_home_s = user_home.string();
+
+  // First session: toggle options, set split vertical, output sizes, and indentation.
+  {
+    OwnedEventLog log;
+    SciteHost *host = nullptr;
+    SciteHostConfig cfg = make_config(scite_props_dir, user_home_s.c_str(),
+                                      &OwnedEventLog::callback, &log);
+    CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+    // Invalid args rejected cleanly
+    CHECK(scite_host_set_indentation(host, 0, 4, false) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_set_indentation(host, 4, 65, false) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_set_output_size(host, false, 10) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_set_output_size(host, true, 99999) == SCITE_ERR_INVALID_ARG);
+    CHECK(scite_host_get_ui_prefs(host, nullptr) == SCITE_ERR_INVALID_ARG);
+
+    // Record initial states (SciTEGlobal.properties defaults split.vertical=1, guides=1).
+    const bool init_split = log.menu_states[kIdmSplitVertical].checked;
+    const bool init_guides = log.menu_states[kIdmViewGuides].checked;
+    CHECK(init_split == true);
+    CHECK(init_guides == true);
+
+    // Toggle line numbers, wrap, wrap output, whitespace, eol, guides, split vertical
+    CHECK(scite_host_execute_command_id(host, kIdmLineNumberMargin) == SCITE_OK);
+    CHECK(scite_host_execute_command_id(host, kIdmWrap) == SCITE_OK);
+    CHECK(scite_host_execute_command_id(host, kIdmWrapOutput) == SCITE_OK);
+    CHECK(scite_host_execute_command_id(host, kIdmViewSpace) == SCITE_OK);
+    CHECK(scite_host_execute_command_id(host, kIdmViewEOL) == SCITE_OK);
+    CHECK(scite_host_execute_command_id(host, kIdmViewGuides) == SCITE_OK);
+    CHECK(scite_host_execute_command_id(host, kIdmSplitVertical) == SCITE_OK);
+
+    CHECK(scite_host_set_output_size(host, false, 240) == SCITE_OK);
+    CHECK(scite_host_set_output_size(host, true, 380) == SCITE_OK);
+    CHECK(scite_host_set_indentation(host, 2, 3, false) == SCITE_OK);
+
+    SciteUiPrefs prefs{};
+    CHECK(scite_host_get_ui_prefs(host, &prefs) == SCITE_OK);
+    CHECK(prefs.tab_width == 2);
+    CHECK(prefs.indent_size == 3);
+    CHECK(prefs.use_tabs == false);
+    CHECK(prefs.split_vertical == !init_split);
+    CHECK(prefs.output_height == 240);
+    CHECK(prefs.output_width == 380);
+
+    scite_host_destroy(host);
+  }
+
+  // Second session: verify every setting reloaded from scitepp_state.properties.
+  const fs::path state_file = user_home / "scitepp_state.properties";
+  CHECK(fs::is_regular_file(state_file));
+
+  {
+    OwnedEventLog log;
+    SciteHost *host = nullptr;
+    SciteHostConfig cfg = make_config(scite_props_dir, user_home_s.c_str(),
+                                      &OwnedEventLog::callback, &log);
+    CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+
+    SciteUiPrefs prefs{};
+    CHECK(scite_host_get_ui_prefs(host, &prefs) == SCITE_OK);
+    CHECK(prefs.tab_width == 2);
+    CHECK(prefs.indent_size == 3);
+    CHECK(prefs.use_tabs == false);
+    CHECK(prefs.split_vertical == false);
+    CHECK(prefs.output_height == 240);
+    CHECK(prefs.output_width == 380);
+
+    CHECK(log.menu_states[kIdmLineNumberMargin].checked == true);
+    CHECK(log.menu_states[kIdmWrap].checked == true);
+    CHECK(log.menu_states[kIdmWrapOutput].checked == true);
+    CHECK(log.menu_states[kIdmViewSpace].checked == true);
+    CHECK(log.menu_states[kIdmViewEOL].checked == true);
+    CHECK(log.menu_states[kIdmViewGuides].checked == false);
+    CHECK(log.menu_states[kIdmSplitVertical].checked == false);
+
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetTabWidth) == 2);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetUseTabs) == 0);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetWrapMode) != 0);
+    CHECK(send_get(host, SCITE_PANE_OUTPUT, kSciGetWrapMode) != 0);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetViewWS) != 0);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetViewEOL) != 0);
+    CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetIndentationGuides) == 0);
+
+    scite_host_destroy(host);
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1710,6 +1803,7 @@ int main(int argc, char **argv) {
     test_slice_9_commands_and_menu_state(scite_props_dir);
     test_slice_10_abi_stubs_and_security(scite_props_dir);
     test_slice_9_posix_jobqueue(scite_props_dir);
+    test_slice_12_persisted_prefs_and_indentation(scite_props_dir);
   } else {
     std::cerr << "FAIL: missing scite/src properties directory argument\n";
     ++g_failures;

@@ -11,10 +11,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   DEFAULT_OUTPUT_HEIGHT,
+  DEFAULT_OUTPUT_WIDTH,
   SPLITTER_HEIGHT,
   STATUS_BAR_HEIGHT,
   TOP_BAR_HEIGHT,
   clampOutputHeight,
+  clampOutputWidth,
   computeDualPaneLayout,
   type PaneRect,
 } from "./layout";
@@ -28,6 +30,7 @@ import type {
   LanguageEntry,
   ScitePane,
   TabListState,
+  UiPrefs,
 } from "./types";
 
 const INITIAL_JOB: JobState = {
@@ -186,6 +189,15 @@ function IconOutput() {
   );
 }
 
+function IconSplitVertical() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.2" />
+      <path d="M9.5 2.75v10.5" />
+    </svg>
+  );
+}
+
 function IconPlay() {
   return (
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -220,9 +232,68 @@ export default function App() {
     height: window.innerHeight,
   }));
   const [outputHeight, setOutputHeight] = useState(DEFAULT_OUTPUT_HEIGHT);
+  const [outputWidth, setOutputWidth] = useState(DEFAULT_OUTPUT_WIDTH);
+  const [tabPrefs, setTabPrefs] = useState<{
+    tabWidth: number;
+    indentSize: number;
+    useTabs: boolean;
+  }>({ tabWidth: 4, indentSize: 4, useTabs: false });
   const [draggingSplit, setDraggingSplit] = useState(false);
 
-  const dragStartRef = useRef<{ startY: number; startHeight: number } | null>(null);
+  const dragStartRef = useRef<{
+    vertical: boolean;
+    startPos: number;
+    startSize: number;
+  } | null>(null);
+  const persistTimerRef = useRef<number | null>(null);
+
+  const persistOutputSize = useCallback(
+    (verticalSplit: boolean, sizePx: number, debounced = false) => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      const send = () => {
+        if (sizePx >= 40) {
+          void invoke("set_output_size", {
+            verticalSplit,
+            sizePx: Math.round(sizePx),
+          }).catch(() => {
+            // Host reports errors through structured events.
+          });
+        }
+      };
+      if (debounced) {
+        persistTimerRef.current = window.setTimeout(() => {
+          persistTimerRef.current = null;
+          send();
+        }, 200);
+      } else {
+        send();
+      }
+    },
+    []
+  );
+
+  const fetchUiPrefs = useCallback(() => {
+    void invoke<UiPrefs>("get_ui_prefs")
+      .then((prefs) => {
+        setTabPrefs({
+          tabWidth: prefs.tabWidth,
+          indentSize: prefs.indentSize,
+          useTabs: prefs.useTabs,
+        });
+        if (prefs.outputHeight >= 40) {
+          setOutputHeight(prefs.outputHeight);
+        }
+        if (prefs.outputWidth >= 40) {
+          setOutputWidth(prefs.outputWidth);
+        }
+      })
+      .catch((err) => {
+        setLastError(String(err));
+      });
+  }, []);
 
   const fetchLanguages = useCallback(() => {
     void invoke<LanguageEntry[]>("get_languages")
@@ -258,6 +329,7 @@ export default function App() {
           setStartupMs(ev.payload);
           setLastError("");
           fetchLanguages();
+          fetchUiPrefs();
         }),
         listen<TabListState>("scite-tab-list", (ev) => {
           setTabs(ev.payload);
@@ -295,6 +367,13 @@ export default function App() {
         listen<JobState>("scite-job-state", (ev) => {
           setJob(ev.payload);
         }),
+        listen<UiPrefs>("scite-ui-prefs-changed", (ev) => {
+          setTabPrefs({
+            tabWidth: ev.payload.tabWidth,
+            indentSize: ev.payload.indentSize,
+            useTabs: ev.payload.useTabs,
+          });
+        }),
         listen<HostError>("scite-error", (ev) => {
           setLastError(ev.payload.message);
         }),
@@ -311,6 +390,7 @@ export default function App() {
         applySnapshot(snapshot);
         if (snapshot.attached) {
           fetchLanguages();
+          fetchUiPrefs();
         }
       }
     };
@@ -322,9 +402,12 @@ export default function App() {
     });
     return () => {
       active = false;
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+      }
       unsubs.forEach((fn) => fn());
     };
-  }, [applySnapshot, fetchLanguages]);
+  }, [applySnapshot, fetchLanguages, fetchUiPrefs]);
 
   useEffect(() => {
     const onResize = () => {
@@ -343,9 +426,18 @@ export default function App() {
         outputHeight,
         TOP_BAR_HEIGHT,
         STATUS_BAR_HEIGHT,
-        SPLITTER_HEIGHT
+        SPLITTER_HEIGHT,
+        chrome.outputSplitVertical,
+        outputWidth
       ),
-    [viewport.width, viewport.height, chrome.showOutput, outputHeight]
+    [
+      viewport.width,
+      viewport.height,
+      chrome.showOutput,
+      chrome.outputSplitVertical,
+      outputHeight,
+      outputWidth,
+    ]
   );
 
   useEffect(() => {
@@ -386,13 +478,29 @@ export default function App() {
       });
   };
 
+  const handleToggleSplitVertical = () => {
+    setLastError("");
+    void invoke<boolean>("toggle_split_vertical")
+      .then((outputSplitVertical) => {
+        setChrome((prev) => ({ ...prev, outputSplitVertical }));
+      })
+      .catch((err) => {
+        setLastError(String(err));
+      });
+  };
+
   const handleSplitterPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!chrome.showOutput) {
       return;
     }
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragStartRef.current = { startY: e.clientY, startHeight: layout.outputHeight };
+    const vertical = chrome.outputSplitVertical;
+    dragStartRef.current = {
+      vertical,
+      startPos: vertical ? e.clientX : e.clientY,
+      startSize: vertical ? layout.outputWidth : layout.outputHeight,
+    };
     setDraggingSplit(true);
   };
 
@@ -400,21 +508,31 @@ export default function App() {
     if (!dragStartRef.current) {
       return;
     }
-    const deltaY = dragStartRef.current.startY - e.clientY;
-    setOutputHeight(
-      clampOutputHeight(dragStartRef.current.startHeight + deltaY, viewport.height)
-    );
+    const { vertical, startPos, startSize } = dragStartRef.current;
+    if (vertical) {
+      const deltaX = startPos - e.clientX;
+      setOutputWidth(clampOutputWidth(startSize + deltaX, viewport.width));
+    } else {
+      const deltaY = startPos - e.clientY;
+      setOutputHeight(clampOutputHeight(startSize + deltaY, viewport.height));
+    }
   };
 
   const handleSplitterPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragStartRef.current) {
       return;
     }
+    const { vertical } = dragStartRef.current;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     dragStartRef.current = null;
     setDraggingSplit(false);
+    persistOutputSize(
+      vertical,
+      vertical ? layout.outputWidth : layout.outputHeight,
+      false
+    );
   };
 
   const fileTitle = activeBuffer?.title || "Untitled";
@@ -519,10 +637,26 @@ export default function App() {
             className="toolbar-btn"
             aria-pressed={chrome.showOutput}
             onClick={handleToggleOutput}
-            title="Toggle output pane"
+            title="Toggle output pane (F8)"
           >
             <IconOutput />
             <span>Output</span>
+          </button>
+
+          <button
+            type="button"
+            className="toolbar-btn"
+            aria-pressed={chrome.outputSplitVertical}
+            disabled={!attached}
+            onClick={handleToggleSplitVertical}
+            title={
+              chrome.outputSplitVertical
+                ? "Output on right (click to dock at bottom)"
+                : "Output at bottom (click to dock on right)"
+            }
+          >
+            <IconSplitVertical />
+            <span>{chrome.outputSplitVertical ? "Right" : "Bottom"}</span>
           </button>
 
           <button
@@ -583,7 +717,9 @@ export default function App() {
         <div
           className="pane-slot"
           style={{
-            top: 0,
+            top: `${layout.editor.y - TOP_BAR_HEIGHT}px`,
+            left: `${layout.editor.x}px`,
+            width: `${layout.editor.width}px`,
             height: `${layout.editor.height}px`,
           }}
         >
@@ -594,30 +730,71 @@ export default function App() {
           <>
             <div
               role="separator"
-              aria-orientation="horizontal"
+              aria-orientation={chrome.outputSplitVertical ? "vertical" : "horizontal"}
               aria-label="Resize output pane"
               tabIndex={0}
               className="pane-splitter"
+              data-orientation={chrome.outputSplitVertical ? "vertical" : "horizontal"}
               data-dragging={draggingSplit ? "true" : "false"}
-              style={{ top: `${layout.editor.height}px` }}
+              style={
+                chrome.outputSplitVertical
+                  ? {
+                      top: 0,
+                      bottom: 0,
+                      left: `${layout.editor.width}px`,
+                      width: `${SPLITTER_HEIGHT}px`,
+                    }
+                  : {
+                      left: 0,
+                      right: 0,
+                      top: `${layout.editor.height}px`,
+                      height: `${SPLITTER_HEIGHT}px`,
+                    }
+              }
               onPointerDown={handleSplitterPointerDown}
               onPointerMove={handleSplitterPointerMove}
               onPointerUp={handleSplitterPointerUp}
               onPointerCancel={handleSplitterPointerUp}
               onKeyDown={(e) => {
-                if (e.key === "ArrowUp") {
+                if (chrome.outputSplitVertical) {
+                  if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    setOutputWidth((w) => {
+                      const next = clampOutputWidth(w + 24, viewport.width);
+                      persistOutputSize(true, next, true);
+                      return next;
+                    });
+                  } else if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    setOutputWidth((w) => {
+                      const next = clampOutputWidth(w - 24, viewport.width);
+                      persistOutputSize(true, next, true);
+                      return next;
+                    });
+                  }
+                } else if (e.key === "ArrowUp") {
                   e.preventDefault();
-                  setOutputHeight((h) => clampOutputHeight(h + 24, viewport.height));
+                  setOutputHeight((h) => {
+                    const next = clampOutputHeight(h + 24, viewport.height);
+                    persistOutputSize(false, next, true);
+                    return next;
+                  });
                 } else if (e.key === "ArrowDown") {
                   e.preventDefault();
-                  setOutputHeight((h) => clampOutputHeight(h - 24, viewport.height));
+                  setOutputHeight((h) => {
+                    const next = clampOutputHeight(h - 24, viewport.height);
+                    persistOutputSize(false, next, true);
+                    return next;
+                  });
                 }
               }}
             />
             <div
               className="pane-slot"
               style={{
-                top: `${layout.editor.height + SPLITTER_HEIGHT}px`,
+                top: `${layout.output.y - TOP_BAR_HEIGHT}px`,
+                left: `${layout.output.x}px`,
+                width: `${layout.output.width}px`,
                 height: `${layout.output.height}px`,
               }}
             />
@@ -634,6 +811,22 @@ export default function App() {
           <span className="status-item">
             {activeBuffer ? activeBuffer.language || "Plain" : "—"}
           </span>
+          <span className="status-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="status-btn"
+            disabled={!attached}
+            onClick={() => {
+              void invoke("open_tabsize_dialog").catch((err) =>
+                setLastError(String(err))
+              );
+            }}
+            title="Change Indentation Settings…"
+          >
+            {tabPrefs.useTabs
+              ? `Tabs: ${tabPrefs.tabWidth}`
+              : `Spaces: ${tabPrefs.indentSize}`}
+          </button>
           <span className="status-sep" aria-hidden="true" />
           <span className="status-item">{activeBuffer?.eolMode || "LF"}</span>
           <span className="status-sep" aria-hidden="true" />

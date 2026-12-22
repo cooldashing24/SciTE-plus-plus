@@ -90,6 +90,10 @@ public:
   SciteStatus replace_text(const SciteFindParams *params, int32_t *out_count);
   SciteStatus goto_line(int64_t line_1based);
   SciteStatus set_tab_size(int32_t tab_width, bool use_tabs);
+  SciteStatus set_indentation(int32_t tab_width, int32_t indent_size,
+                              bool use_tabs);
+  SciteStatus set_output_size(bool vertical_split, int32_t size_px);
+  SciteStatus get_ui_prefs(SciteUiPrefs *out_prefs);
   SciteStatus set_parameters(const SciteKeyValue *pairs, size_t count);
   SciteStatus save_session(const char *path_utf8);
   SciteStatus load_session(const char *path_utf8);
@@ -192,6 +196,10 @@ private:
   void apply_find_params(const SciteFindParams &params);
   SA::Position find_next_word_start(bool reverse_direction);
   void emit_chrome_visibility();
+  void load_saved_prefs_into_props();
+  void save_persisted_prefs();
+  void record_pref_int(const char *key, int32_t value);
+  void persist_pref_after_command(int32_t idm_cmd_id);
   void ensure_output_errorlist_lexer();
   void colourise_output_from(SA::Position prev_len);
   void start_current_job();
@@ -219,6 +227,9 @@ private:
   std::string resolved_user_home_;
   std::string last_error_;
   std::map<int, MenuItemState> menu_states_;
+  std::map<std::string, std::string> saved_prefs_;
+  int32_t saved_output_height_ = 0;
+  int32_t saved_output_width_ = 0;
   bool capturing_save_failure_ = false;
   bool save_failed_ = false;
   bool saving_synchronously_ = false;

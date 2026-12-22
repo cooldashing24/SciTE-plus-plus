@@ -2,14 +2,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "ILexer.h"
@@ -24,6 +28,38 @@ const GUI::gui_char appName[] = GUI_TEXT("SciTE++");
 namespace scite_host {
 
 namespace {
+
+constexpr const char *kSavedPrefsFilename = "scitepp_state.properties";
+constexpr int32_t kMinOutputSizePx = 40;
+constexpr int32_t kMaxOutputSizePx = 65536;
+
+bool is_allowed_pref_key(std::string_view key) {
+  return key == "line.margin.visible" || key == "view.whitespace" ||
+         key == "view.eol" || key == "view.indentation.guides" ||
+         key == "margin.width" || key == "fold.margin.width" ||
+         key == "wrap" || key == "output.wrap" ||
+         key == "split.vertical" || key == "output.initial.hide" ||
+         key == "output.vertical.size" || key == "output.horizontal.size" ||
+         key == "tabsize" || key == "indent.size" || key == "use.tabs";
+}
+
+bool parse_strict_int(std::string_view s, int32_t &out) {
+  if (s.empty() || s.size() > 10) {
+    return false;
+  }
+  int64_t val = 0;
+  for (char ch : s) {
+    if (ch < '0' || ch > '9') {
+      return false;
+    }
+    val = val * 10 + (ch - '0');
+    if (val > kMaxOutputSizePx) {
+      return false;
+    }
+  }
+  out = static_cast<int32_t>(val);
+  return true;
+}
 
 std::string strip_mnemonic(std::string_view s) {
   std::string out;
@@ -440,11 +476,13 @@ bool SciTEHostImpl::initialise() {
   propsPlatform.Set("properties.local.enable", "0");
   ReadEnvironment();
   ReadGlobalPropFile();
+  load_saved_prefs_into_props();
   CreateBuffers();
   ReadAbbrevPropFile();
   ReadPropertiesInitial();
   InitialiseBuffers();
   ReadProperties();
+  SetIndentSettings();
   UIAvailable();
 
   // Note: SciTEBase::SciTEBase(ext) already ran; ensure buffers[0] is marked opened.
@@ -845,6 +883,7 @@ SciteStatus SciTEHostImpl::execute_command_id(int32_t idm_cmd_id) {
   } else {
     MenuCommand(idm_cmd_id, 0);
   }
+  persist_pref_after_command(idm_cmd_id);
   CheckMenus();
   sync_extra_menu_states();
   if (is_chrome_command(idm_cmd_id)) {
@@ -864,11 +903,13 @@ SciteStatus SciTEHostImpl::reload_properties() {
   localiser.read = false;
   ReadEnvironment();
   ReadGlobalPropFile();
+  load_saved_prefs_into_props();
   ReadAbbrevPropFile();
   ReadPropertiesInitial();
   ReadLocalPropFile();
   ReadDirectoryPropFile();
   ReadProperties();
+  SetIndentSettings();
   wEditor.ColouriseAll();
   CheckMenus();
   sync_extra_menu_states();
@@ -1166,13 +1207,264 @@ SciteStatus SciTEHostImpl::goto_line(int64_t line_1based) {
 }
 
 SciteStatus SciTEHostImpl::set_tab_size(int32_t tab_width, bool use_tabs) {
+  return set_indentation(tab_width, tab_width, use_tabs);
+}
+
+SciteStatus SciTEHostImpl::set_indentation(int32_t tab_width,
+                                           int32_t indent_size,
+                                           bool use_tabs) {
   if (tab_width < kMinTabWidth || tab_width > kMaxTabWidth) {
     set_last_error("tab_width must be between 1 and 64");
     return SCITE_ERR_INVALID_ARG;
   }
+  if (indent_size < kMinTabWidth || indent_size > kMaxTabWidth) {
+    set_last_error("indent_size must be between 1 and 64");
+    return SCITE_ERR_INVALID_ARG;
+  }
   wEditor.SetTabWidth(tab_width);
+  wEditor.SetIndent(indent_size);
   wEditor.SetUseTabs(use_tabs);
+  propsUser.Set("tabsize", std::to_string(tab_width));
+  propsUser.Set("indent.size", std::to_string(indent_size));
+  propsUser.Set("use.tabs", use_tabs ? "1" : "0");
+  record_pref_int("tabsize", tab_width);
+  record_pref_int("indent.size", indent_size);
+  record_pref_int("use.tabs", use_tabs ? 1 : 0);
+  save_persisted_prefs();
+  emit_active_buffer_changed();
   return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::set_output_size(bool vertical_split,
+                                           int32_t size_px) {
+  if (size_px < kMinOutputSizePx || size_px > kMaxOutputSizePx) {
+    set_last_error("output size must be between 40 and 65536");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  // Upstream SciTEProps.cxx maps output.vertical.size -> bottom split height
+  // and output.horizontal.size -> right split width.
+  if (vertical_split) {
+    saved_output_width_ = size_px;
+    propsUser.Set("output.horizontal.size", std::to_string(size_px));
+    record_pref_int("output.horizontal.size", size_px);
+  } else {
+    saved_output_height_ = size_px;
+    propsUser.Set("output.vertical.size", std::to_string(size_px));
+    record_pref_int("output.vertical.size", size_px);
+  }
+  if (vertical_split == splitVertical) {
+    previousHeightOutput = size_px;
+    if (heightOutput > 0) {
+      heightOutput = size_px;
+    }
+  }
+  save_persisted_prefs();
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::get_ui_prefs(SciteUiPrefs *out_prefs) {
+  if (!out_prefs) {
+    set_last_error("out_prefs must not be null");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const int32_t raw_tab = wEditor.CanCall() ? wEditor.TabWidth() : props.GetInt("tabsize", 8);
+  const int32_t raw_indent = wEditor.CanCall() ? wEditor.Indent() : props.GetInt("indent.size", raw_tab);
+  const int32_t eff_indent = raw_indent > 0 ? raw_indent : raw_tab;
+  out_prefs->tab_width = std::clamp(raw_tab, kMinTabWidth, kMaxTabWidth);
+  out_prefs->indent_size = std::clamp(eff_indent, kMinTabWidth, kMaxTabWidth);
+  out_prefs->use_tabs = wEditor.CanCall() ? wEditor.UseTabs() : (props.GetInt("use.tabs", 1) != 0);
+  out_prefs->split_vertical = splitVertical;
+  out_prefs->show_output = heightOutput > 0;
+  out_prefs->output_height = saved_output_height_;
+  out_prefs->output_width = saved_output_width_;
+  return SCITE_OK;
+}
+
+void SciTEHostImpl::load_saved_prefs_into_props() {
+  if (resolved_user_home_.empty()) {
+    return;
+  }
+  const std::filesystem::path prefs_path =
+      std::filesystem::path(resolved_user_home_) / kSavedPrefsFilename;
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(prefs_path, ec) || ec) {
+    return;
+  }
+  PropSetFile file_props;
+  const FilePath fp(GUI::StringFromUTF8(prefs_path.string()));
+  file_props.Read(fp, fp.Directory(), filter, nullptr, 0);
+
+  const char *key = nullptr;
+  const char *val = nullptr;
+  bool more = file_props.GetFirst(key, val);
+  while (more) {
+    if (key && val && is_allowed_pref_key(key)) {
+      int32_t num = 0;
+      if (parse_strict_int(val, num)) {
+        bool valid = true;
+        if (std::string_view(key) == "tabsize" ||
+            std::string_view(key) == "indent.size") {
+          valid = (num >= kMinTabWidth && num <= kMaxTabWidth);
+        } else if (std::string_view(key) == "output.vertical.size" ||
+                   std::string_view(key) == "output.horizontal.size") {
+          valid = (num >= kMinOutputSizePx && num <= kMaxOutputSizePx);
+        } else if (std::string_view(key) == "margin.width" ||
+                   std::string_view(key) == "fold.margin.width") {
+          valid = (num >= 0 && num <= 200);
+        } else {
+          valid = (num == 0 || num == 1);
+        }
+        if (valid) {
+          const std::string normalized = std::to_string(num);
+          saved_prefs_[key] = normalized;
+          propsUser.Set(key, normalized);
+          if (std::string_view(key) == "output.vertical.size") {
+            saved_output_height_ = num;
+          } else if (std::string_view(key) == "output.horizontal.size") {
+            saved_output_width_ = num;
+          }
+        }
+      }
+    }
+    more = file_props.GetNext(key, val);
+  }
+  if (saved_output_height_ == 0) {
+    const int32_t v = props.GetInt("output.vertical.size", 0);
+    if (v >= kMinOutputSizePx && v <= kMaxOutputSizePx) {
+      saved_output_height_ = v;
+    }
+  }
+  if (saved_output_width_ == 0) {
+    const int32_t h = props.GetInt("output.horizontal.size", 0);
+    if (h >= kMinOutputSizePx && h <= kMaxOutputSizePx) {
+      saved_output_width_ = h;
+    }
+  }
+}
+
+void SciTEHostImpl::record_pref_int(const char *key, int32_t value) {
+  if (!key || !is_allowed_pref_key(key)) {
+    return;
+  }
+  saved_prefs_[key] = std::to_string(value);
+}
+
+void SciTEHostImpl::save_persisted_prefs() {
+  if (resolved_user_home_.empty() || saved_prefs_.empty()) {
+    return;
+  }
+  try {
+    const std::filesystem::path dir(resolved_user_home_);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+      set_last_error("failed to create user settings directory");
+      return;
+    }
+    const std::filesystem::path target = dir / kSavedPrefsFilename;
+    const std::filesystem::path tmp =
+        dir / (std::string(kSavedPrefsFilename) + ".tmp");
+    FILE *fp = std::fopen(tmp.string().c_str(), "wb");
+    if (!fp) {
+      set_last_error("failed to write user settings file");
+      return;
+    }
+    std::fputs("# Managed by SciTE++ — interactive UI preferences\n", fp);
+    for (const auto &[key, val] : saved_prefs_) {
+      if (is_allowed_pref_key(key)) {
+        std::fprintf(fp, "%s=%s\n", key.c_str(), val.c_str());
+      }
+    }
+    const int flush_rc = std::fflush(fp);
+    const int close_rc = std::fclose(fp);
+    if (flush_rc != 0 || close_rc != 0) {
+      std::filesystem::remove(tmp, ec);
+      set_last_error("failed to flush user settings file");
+      return;
+    }
+#if !defined(_WIN32)
+    ::chmod(tmp.string().c_str(), 0600);
+#endif
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+      std::error_code rm_ec;
+      std::filesystem::remove(tmp, rm_ec);
+      set_last_error("failed to finalize user settings file");
+    }
+  } catch (...) {
+  }
+}
+
+void SciTEHostImpl::persist_pref_after_command(int32_t idm_cmd_id) {
+  switch (idm_cmd_id) {
+  case IDM_LINENUMBERMARGIN:
+    record_pref_int("line.margin.visible", lineNumbers ? 1 : 0);
+    propsUser.Set("line.margin.visible", lineNumbers ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  case IDM_VIEWSPACE: {
+    const bool on = wEditor.CanCall() &&
+                    wEditor.ViewWS() != SA::WhiteSpace::Invisible;
+    record_pref_int("view.whitespace", on ? 1 : 0);
+    propsUser.Set("view.whitespace", on ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_VIEWEOL: {
+    const bool on = wEditor.CanCall() && wEditor.ViewEOL();
+    record_pref_int("view.eol", on ? 1 : 0);
+    propsUser.Set("view.eol", on ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_VIEWGUIDES: {
+    const bool on = wEditor.CanCall() &&
+                    wEditor.IndentationGuides() != SA::IndentView::None;
+    record_pref_int("view.indentation.guides", on ? 1 : 0);
+    propsUser.Set("view.indentation.guides", on ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_SELMARGIN: {
+    const int32_t w = margin ? (marginWidth > 0 ? marginWidth : 16) : 0;
+    record_pref_int("margin.width", w);
+    propsUser.Set("margin.width", std::to_string(w));
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_FOLDMARGIN: {
+    const int32_t w =
+        foldMargin ? (foldMarginWidth > 0 ? foldMarginWidth : foldMarginWidthDefault) : 0;
+    record_pref_int("fold.margin.width", w);
+    propsUser.Set("fold.margin.width", std::to_string(w));
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_WRAP:
+    record_pref_int("wrap", wrap ? 1 : 0);
+    propsUser.Set("wrap", wrap ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  case IDM_WRAPOUTPUT:
+    record_pref_int("output.wrap", wrapOutput ? 1 : 0);
+    propsUser.Set("output.wrap", wrapOutput ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  case IDM_SPLITVERTICAL:
+    record_pref_int("split.vertical", splitVertical ? 1 : 0);
+    propsUser.Set("split.vertical", splitVertical ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  case IDM_TOGGLEOUTPUT: {
+    const bool hidden = heightOutput <= 0;
+    record_pref_int("output.initial.hide", hidden ? 1 : 0);
+    propsUser.Set("output.initial.hide", hidden ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  }
+  default:
+    break;
+  }
 }
 
 SciteStatus SciTEHostImpl::set_parameters(const SciteKeyValue *pairs,
@@ -1403,7 +1695,11 @@ void SciTEHostImpl::Replace() {}
 void SciTEHostImpl::DestroyFindReplace() noexcept {}
 void SciTEHostImpl::GoLineDialog() {}
 void SciTEHostImpl::AbbrevDialog() {}
-void SciTEHostImpl::TabSizeDialog() {}
+void SciTEHostImpl::TabSizeDialog() {
+  SciteEvent ev = make_event(SCITE_EV_OPEN_CHILD_DIALOG);
+  ev.data.dialog = SCITE_DIALOG_TAB_SIZE;
+  emit_event(ev);
+}
 bool SciTEHostImpl::ParametersOpen() { return false; }
 void SciTEHostImpl::ParamGrab() {}
 bool SciTEHostImpl::ParametersDialog(bool) { return false; }
@@ -2090,6 +2386,26 @@ SciteStatus scite_host_set_tab_size(SciteHost *host, int32_t tab_width,
                                     bool use_tabs) {
   return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
     return impl.set_tab_size(tab_width, use_tabs);
+  });
+}
+
+SciteStatus scite_host_set_indentation(SciteHost *host, int32_t tab_width,
+                                       int32_t indent_size, bool use_tabs) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.set_indentation(tab_width, indent_size, use_tabs);
+  });
+}
+
+SciteStatus scite_host_set_output_size(SciteHost *host, bool vertical_split,
+                                       int32_t size_px) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.set_output_size(vertical_split, size_px);
+  });
+}
+
+SciteStatus scite_host_get_ui_prefs(SciteHost *host, SciteUiPrefs *out_prefs) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.get_ui_prefs(out_prefs);
   });
 }
 
