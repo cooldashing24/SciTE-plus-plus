@@ -71,18 +71,27 @@ public:
   SciteStatus open_path(const char *path_utf8);
   SciteStatus save();
   SciteStatus save_as_path(const char *path_utf8);
+  SciteStatus save_copy(const char *path_utf8);
+  SciteStatus export_as(int32_t raw_format, const char *path_utf8);
   SciteStatus close_buffer(int32_t index);
   SciteStatus activate_buffer(int32_t index);
+  SciteStatus execute_command_id(int32_t idm_cmd_id);
   SciteStatus reload_properties();
   SciteStatus get_property(const char *key_utf8, char *out_buf, size_t cap,
                            size_t *out_needed);
+  SciteStatus localize_string(const char *key_utf8, char *out_buf, size_t cap,
+                              size_t *out_needed);
   SciteStatus set_language(const char *language_name);
   SciteStatus send_message(ScitePane pane, uint32_t msg, uintptr_t wparam,
                            intptr_t lparam, intptr_t *out_result);
   SciteStatus find_text(const SciteFindParams *params, bool *out_found);
   SciteStatus replace_text(const SciteFindParams *params, int32_t *out_count);
+  SciteStatus goto_line(int64_t line_1based);
+  SciteStatus set_tab_size(int32_t tab_width, bool use_tabs);
+  SciteStatus set_parameters(const SciteKeyValue *pairs, size_t count);
   SciteStatus save_session(const char *path_utf8);
   SciteStatus load_session(const char *path_utf8);
+  SciteStatus request_quit(bool *out_allow_quit);
 
   void emit_tab_list_changed();
   void emit_active_buffer_changed();
@@ -149,13 +158,25 @@ protected:
                    const GUI::gui_char *mnemonic = nullptr) override;
 
 private:
+  struct MenuItemState {
+    bool checked = false;
+    bool enabled = true;
+    bool removed = false;
+    bool operator==(const MenuItemState &) const = default;
+  };
+
   static void scintilla_notify_trampoline(void *ctx,
                                           SCNotification *notification);
   static void focus_changed_trampoline(void *ctx, ScitePane pane) noexcept;
   static SciteEvent make_event(SciteEventKind kind) noexcept;
   void emit_event(const SciteEvent &ev) noexcept;
+  void emit_menu_state(int itemID, const MenuItemState &state) noexcept;
   void maybe_emit_cursor_status() noexcept;
   void refresh_homes();
+  bool is_valid_command_id(int32_t cmd_id) const noexcept;
+  SciteStatus copy_utf8_result(const std::string &val, char *out_buf,
+                               size_t cap, size_t *out_needed,
+                               const char *too_small_msg);
   bool apply_language_override(const std::string &name);
   void apply_find_params(const SciteFindParams &params);
   SA::Position find_next_word_start(bool reverse_direction);
@@ -169,6 +190,9 @@ private:
   std::string resolved_default_home_;
   std::string resolved_user_home_;
   std::string last_error_;
+  std::map<int, MenuItemState> menu_states_;
+  bool capturing_save_failure_ = false;
+  bool save_failed_ = false;
   bool has_last_cursor_ = false;
   SciteCursorStatusPayload last_cursor_{};
   std::chrono::steady_clock::time_point last_cursor_emit_{};
