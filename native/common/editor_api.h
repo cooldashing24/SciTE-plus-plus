@@ -117,6 +117,7 @@ SciteStatus scite_host_activate_buffer(SciteHost *host, int32_t index);
 SciteStatus scite_host_execute_command_id(SciteHost *host, int32_t idm_cmd_id);
 SciteStatus scite_host_run_tool_index(SciteHost *host, int32_t tool_index);
 SciteStatus scite_host_stop_execute(SciteHost *host);
+SciteStatus scite_host_compile_and_run(SciteHost *host);
 SciteStatus scite_host_set_language(SciteHost *host, const char *language_name);
 
 /* Restricted escape hatch: internal Rust / Compatibility Suite only.

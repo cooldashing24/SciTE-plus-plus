@@ -5,11 +5,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <csignal>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
+#include <unistd.h>
 
 #include "editor_api.h"
 #include "editor_events.h"
@@ -100,6 +103,8 @@ struct OwnedEventLog {
   SciteStatus last_error_code = SCITE_OK;
   std::string last_error_msg;
 
+  std::vector<std::pair<bool, std::string>> job_states;
+
   static void callback(const SciteEvent *ev, void *user_data) {
     if (!ev || !user_data) {
       return;
@@ -144,6 +149,12 @@ struct OwnedEventLog {
     case SCITE_EV_CURSOR_STATUS:
       ++self->cursor_events;
       self->last_cursor = ev->data.cursor_status;
+      break;
+    case SCITE_EV_JOB_STATE_CHANGED:
+      self->job_states.emplace_back(
+          ev->data.job_state.running,
+          ev->data.job_state.command_label ? ev->data.job_state.command_label
+                                           : "");
       break;
     case SCITE_EV_ERROR:
       ++self->error_events;
@@ -1080,6 +1091,207 @@ void test_slice_8_cursor_status_events(const char *scite_props_dir) {
   scite_host_destroy(host);
 }
 
+std::string get_output_text(SciteHost *host) {
+  intptr_t len = 0;
+  CHECK(scite_host_send_message(host, SCITE_PANE_OUTPUT, kSciGetLength, 0, 0,
+                                &len) == SCITE_OK);
+  if (len <= 0) {
+    return {};
+  }
+  std::string buf(static_cast<size_t>(len) + 1, '\0');
+  CHECK(scite_host_send_message(host, SCITE_PANE_OUTPUT, kSciGetText,
+                                static_cast<uintptr_t>(len + 1),
+                                reinterpret_cast<intptr_t>(buf.data()),
+                                nullptr) == SCITE_OK);
+  buf.resize(static_cast<size_t>(len));
+  return buf;
+}
+
+bool wait_for_job_states(SciteHost *host, OwnedEventLog &log,
+                         size_t min_states, int timeout_ms = 5000) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (std::chrono::steady_clock::now() < deadline) {
+    intptr_t len = 0;
+    // Polling via C ABI drains headless main-thread job callbacks safely.
+    CHECK(scite_host_send_message(host, SCITE_PANE_OUTPUT, kSciGetLength, 0, 0,
+                                  &len) == SCITE_OK);
+    if (log.job_states.size() >= min_states && !log.job_states.back().first) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
+
+void test_slice_9_posix_jobqueue(const char *scite_props_dir) {
+  std::cout << "[Slice 9] POSIX JobQueue (output, errorlist, tool index, "
+               "compile_and_run, stop grandchild, destroy mid-job)\n";
+
+  ScopedTempDir tmp("scitepp-jobqueue");
+  const fs::path src = tmp.root / "file.cpp";
+  const fs::path marker_ok = tmp.root / "go_ok.marker";
+  const fs::path marker_fail = tmp.root / "go_fail.marker";
+  write_file(src, "int main() { return 0; }\n");
+
+  const fs::path user_home = tmp.root / "SciTE++ User";
+  // Tool 0: emit GCC error line to both stdout and stderr
+  // Tool 1: spawn child + grandchild sleeper and print PIDs
+  // Compile/Go for .ok vs .fail extensions (via separate temp files)
+  write_file(
+      user_home / "SciTEUser.properties",
+      "command.name.0.*=Emit Error\n"
+      "command.0.*=sh -c \"echo 'file.cpp:12: error: boom'; echo 'stderr-line' >&2\"\n"
+      "command.subsystem.0.*=0\n"
+      "command.save.before.0.*=2\n"
+      "command.name.1.*=Grandchild Sleeper\n"
+      "command.1.*=sh -c 'echo CHILD=$$; sleep 30 & echo GRAND=$!; wait'\n"
+      "command.subsystem.1.*=0\n"
+      "command.save.before.1.*=2\n"
+      "command.compile.*.okext=sh -c \"echo compile-ok\"\n"
+      "command.compile.subsystem.*.okext=0\n"
+      "command.go.*.okext=sh -c \"echo ran > '" +
+          marker_ok.string() +
+          "'; echo go-ok\"\n"
+          "command.go.subsystem.*.okext=0\n"
+          "command.compile.*.failext=sh -c \"echo compile-fail >&2; exit 7\"\n"
+          "command.compile.subsystem.*.failext=0\n"
+          "command.go.*.failext=sh -c \"echo should-not-run > '" +
+          marker_fail.string() +
+          "'\"\n"
+          "command.go.subsystem.*.failext=0\n");
+
+  const std::string user_home_s = user_home.string();
+  OwnedEventLog log;
+  SciteHost *host = nullptr;
+  SciteHostConfig cfg = make_config(scite_props_dir, user_home_s.c_str(),
+                                    &OwnedEventLog::callback, &log);
+  CHECK(scite_host_create(&cfg, &host) == SCITE_OK);
+  CHECK(scite_host_open_path(host, src.string().c_str()) == SCITE_OK);
+
+  // Invalid tool indices rejected
+  CHECK(scite_host_run_tool_index(host, -1) == SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_run_tool_index(host, 50) == SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_run_tool_index(host, 999) == SCITE_ERR_INVALID_ARG);
+  CHECK(scite_host_run_tool_index(host, 12) == SCITE_ERR_INVALID_ARG);
+
+  // Off-main-thread checks
+  SciteStatus bg_tool = SCITE_OK;
+  SciteStatus bg_stop = SCITE_OK;
+  SciteStatus bg_cr = SCITE_OK;
+  std::thread t([&]() {
+    bg_tool = scite_host_run_tool_index(host, 0);
+    bg_stop = scite_host_stop_execute(host);
+    bg_cr = scite_host_compile_and_run(host);
+  });
+  t.join();
+  CHECK(bg_tool == SCITE_ERR_WRONG_THREAD);
+  CHECK(bg_stop == SCITE_ERR_WRONG_THREAD);
+  CHECK(bg_cr == SCITE_ERR_WRONG_THREAD);
+
+  // 1. Run tool 0 -> stdout + stderr coalesced, errorlist lexer + style, job state events
+  log.job_states.clear();
+  CHECK(scite_host_run_tool_index(host, 0) == SCITE_OK);
+  CHECK(wait_for_job_states(host, log, 2));
+  CHECK(log.job_states.size() >= 2);
+  CHECK(log.job_states.front().first == true);
+  CHECK(log.job_states.back().first == false);
+  CHECK(get_lexer_language(host, SCITE_PANE_OUTPUT) == "errorlist");
+  const std::string out = get_output_text(host);
+  CHECK(out.find("file.cpp:12: error: boom") != std::string::npos);
+  CHECK(out.find("stderr-line") != std::string::npos);
+  CHECK(out.find(">Exit code: 0") != std::string::npos);
+  const size_t err_pos = out.find("\nfile.cpp:12: error: boom");
+  CHECK(err_pos != std::string::npos);
+  if (err_pos != std::string::npos) {
+    intptr_t err_style = 0;
+    CHECK(scite_host_send_message(host, SCITE_PANE_OUTPUT, kSciGetStyleAt,
+                                  err_pos + 1, 0, &err_style) == SCITE_OK);
+    // Lexilla errorlist styles GCC errors as SCE_ERR_GCC (2), not default (0).
+    CHECK(err_style == 2);
+  }
+
+  // 2. compile_and_run: exit 0 runs Go
+  const fs::path ok_file = tmp.root / "main.okext";
+  write_file(ok_file, "ok\n");
+  CHECK(scite_host_open_path(host, ok_file.string().c_str()) == SCITE_OK);
+  log.job_states.clear();
+  CHECK(scite_host_compile_and_run(host) == SCITE_OK);
+  // Expect: (true, compile), (true, go), (false, go)
+  CHECK(wait_for_job_states(host, log, 3));
+  CHECK(fs::exists(marker_ok));
+  const std::string ok_out = get_output_text(host);
+  CHECK(ok_out.find("compile-ok") != std::string::npos);
+  CHECK(ok_out.find("go-ok") != std::string::npos);
+
+  // 3. compile_and_run: non-zero compile aborts without running Go
+  const fs::path fail_file = tmp.root / "main.failext";
+  write_file(fail_file, "fail\n");
+  CHECK(scite_host_open_path(host, fail_file.string().c_str()) == SCITE_OK);
+  log.job_states.clear();
+  CHECK(scite_host_compile_and_run(host) == SCITE_OK);
+  CHECK(wait_for_job_states(host, log, 2));
+  CHECK(!fs::exists(marker_fail));
+  const std::string fail_out = get_output_text(host);
+  CHECK(fail_out.find("compile-fail") != std::string::npos);
+  CHECK(fail_out.find(">Exit code: 7") != std::string::npos);
+
+  // 4. Stop kills child AND grandchild process group promptly with zero zombies
+  log.job_states.clear();
+  CHECK(scite_host_run_tool_index(host, 1) == SCITE_OK);
+  pid_t child_pid = -1;
+  pid_t grand_pid = -1;
+  const auto pid_deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < pid_deadline &&
+         (child_pid <= 0 || grand_pid <= 0)) {
+    const std::string cur = get_output_text(host);
+    const size_t cpos = cur.find("\nCHILD=");
+    if (cpos != std::string::npos) {
+      child_pid = static_cast<pid_t>(std::atoi(cur.c_str() + cpos + 7));
+    }
+    const size_t gpos = cur.find("\nGRAND=");
+    if (gpos != std::string::npos) {
+      grand_pid = static_cast<pid_t>(std::atoi(cur.c_str() + gpos + 7));
+    }
+    if (child_pid <= 0 || grand_pid <= 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  CHECK(child_pid > 0);
+  CHECK(grand_pid > 0);
+
+  const auto stop_start = std::chrono::steady_clock::now();
+  CHECK(scite_host_stop_execute(host) == SCITE_OK);
+  const auto stop_elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - stop_start)
+          .count();
+  CHECK(stop_elapsed_ms < 2000);
+  CHECK(!log.job_states.empty() && !log.job_states.back().first);
+
+  // Allow PID 1 a brief moment to reap any orphaned grandchild after SIGTERM/SIGKILL.
+  const auto reap_deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  bool child_dead = false;
+  bool grand_dead = false;
+  while (std::chrono::steady_clock::now() < reap_deadline) {
+    child_dead = (child_pid > 0 && ::kill(child_pid, 0) == -1);
+    grand_dead = (grand_pid > 0 && ::kill(grand_pid, 0) == -1);
+    if (child_dead && grand_dead) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  }
+  CHECK(child_dead);
+  CHECK(grand_dead);
+
+  // 5. Destroy host while a job is running (zero crashes/races under ASan+UBSan)
+  CHECK(scite_host_run_tool_index(host, 1) == SCITE_OK);
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  scite_host_destroy(host);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1094,6 +1306,7 @@ int main(int argc, char **argv) {
     test_slice_6_replace_text(scite_props_dir);
     test_slice_7_session_round_trip(scite_props_dir);
     test_slice_8_cursor_status_events(scite_props_dir);
+    test_slice_9_posix_jobqueue(scite_props_dir);
   } else {
     std::cerr << "FAIL: missing scite/src properties directory argument\n";
     ++g_failures;

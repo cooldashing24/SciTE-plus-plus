@@ -130,6 +130,7 @@ target_link_libraries(scite_core PUBLIC scintilla_core lexilla_static lua53)
 # ---------------------------------------------------------------------------
 set(SCITE_COMMON_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/common/home_paths.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/common/posix_job_runner.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/common/scite_host.cpp"
 )
 
@@ -278,6 +279,20 @@ if(SCITE_BUILD_TESTS AND SCITE_HOST_BACKEND STREQUAL "headless")
   add_test(
     NAME lexilla_all_lexers
     COMMAND scite_lexilla_check
+  )
+
+  add_executable(scite_jobqueue_error_jump
+    "${SCITE_REPO_ROOT}/tests/compat/jobqueue_error_jump_test.cpp"
+  )
+  target_include_directories(scite_jobqueue_error_jump PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/common"
+  )
+  target_compile_options(scite_jobqueue_error_jump PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  target_link_libraries(scite_jobqueue_error_jump PRIVATE scite_host)
+
+  add_test(
+    NAME jobqueue_error_jump
+    COMMAND scite_jobqueue_error_jump "${SCITE_DIR}/src"
   )
 endif()
 

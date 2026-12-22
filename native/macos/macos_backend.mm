@@ -676,6 +676,8 @@ public:
     }
     std::shared_ptr<std::atomic<bool>> alive = alive_;
     dispatch_async(dispatch_get_main_queue(), ^{
+      // pWorker is owned by Buffer::pFileWorker (std::unique_ptr<FileWorker>);
+      // do not delete it here if the host is tearing down.
       if (!alive->load()) {
         return;
       }
@@ -685,6 +687,29 @@ public:
         } catch (...) {
         }
       } @catch (__unused NSException *ex) {
+      }
+    });
+  }
+
+  void post_main_thread_task(std::function<void()> task) override {
+    if (!task) {
+      return;
+    }
+    std::shared_ptr<std::atomic<bool>> alive = alive_;
+    auto shared_task =
+        std::make_shared<std::function<void()>>(std::move(task));
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!alive->load(std::memory_order_acquire)) {
+        return;
+      }
+      @autoreleasepool {
+        @try {
+          try {
+            (*shared_task)();
+          } catch (...) {
+          }
+        } @catch (__unused NSException *ex) {
+        }
       }
     });
   }

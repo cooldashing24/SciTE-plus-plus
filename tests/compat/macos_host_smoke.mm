@@ -40,6 +40,9 @@ struct EventLog {
   int active_buffer_count = 0;
   int focus_changed_count = 0;
   int error_count = 0;
+  int job_started_count = 0;
+  int job_finished_count = 0;
+  bool job_running = false;
   ScitePane last_focused_pane = SCITE_PANE_NONE;
   std::string last_language;
   std::string last_error;
@@ -67,6 +70,14 @@ void on_host_event(const SciteEvent *ev, void *user_data) {
   case SCITE_EV_FOCUS_CHANGED:
     log->focus_changed_count++;
     log->last_focused_pane = ev->data.focused_pane;
+    break;
+  case SCITE_EV_JOB_STATE_CHANGED:
+    log->job_running = ev->data.job_state.running;
+    if (ev->data.job_state.running) {
+      log->job_started_count++;
+    } else {
+      log->job_finished_count++;
+    }
     break;
   case SCITE_EV_ERROR:
     log->error_count++;
@@ -194,6 +205,16 @@ int run_tests(const std::string &scite_props_dir) {
   fs::remove_all(temp_dir);
   fs::create_directories(temp_dir);
   const std::string user_home = temp_dir.string();
+  write_file(
+      temp_dir / "SciTEUser.properties",
+      "command.name.0.*=GCD Output Test\n"
+      "command.0.*=sh -c \"echo 'macos-gcd-line:7: error: boom'\"\n"
+      "command.subsystem.0.*=0\n"
+      "command.save.before.0.*=2\n"
+      "command.name.1.*=Sleeper\n"
+      "command.1.*=sh -c 'sleep 30 & wait'\n"
+      "command.subsystem.1.*=0\n"
+      "command.save.before.1.*=2\n");
 
   // 1. Lifecycle + dual-host ownership (no global singletons)
   EventLog log1{};
@@ -413,6 +434,22 @@ int run_tests(const std::string &scite_props_dir) {
            reinterpret_cast<intptr_t>(out_msg.c_str()));
   CHECK(get_sci_text(host1, SCITE_PANE_OUTPUT) == out_msg);
 
+  // 7b. Run a real POSIX JobQueue command and verify GCD marshaling into wOutput
+  CHECK(scite_host_run_tool_index(host1, 0) == SCITE_OK);
+  NSDate *jobDeadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+  while (log1.job_finished_count < 1 &&
+         [jobDeadline timeIntervalSinceNow] > 0) {
+    [[NSRunLoop mainRunLoop]
+           runMode:NSDefaultRunLoopMode
+        beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+  CHECK(log1.job_started_count >= 1);
+  CHECK(log1.job_finished_count >= 1);
+  CHECK(!log1.job_running);
+  const std::string job_out = get_sci_text(host1, SCITE_PANE_OUTPUT);
+  CHECK(job_out.find("macos-gcd-line:7: error: boom") != std::string::npos);
+  CHECK(job_out.find(">Exit code: 0") != std::string::npos);
+
   // 8. Detach / reattach / resize after detach (must not crash or notify!)
   CHECK(scite_host_detach(host1) == SCITE_OK);
   CHECK(collect_scintilla_views(content1).empty());
@@ -467,10 +504,16 @@ int run_tests(const std::string &scite_props_dir) {
   CHECK(collect_scintilla_views(content2).empty());
   [win2 setContentSize:NSMakeSize(700.0, 500.0)];
 
-  // Destroy host1 and verify no views linger
+  // Destroy host1 mid-job and pump the main run loop to confirm zero UAF on
+  // any in-flight GCD callback after destruction.
+  CHECK(scite_host_run_tool_index(host1, 1) == SCITE_OK);
+  usleep(40000);
   scite_host_destroy(host1);
   host1 = nullptr;
   CHECK(collect_scintilla_views(content1).empty());
+  [[NSRunLoop mainRunLoop]
+         runMode:NSDefaultRunLoopMode
+      beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
 
   // Clean up windows & temp files
   [win1 close];

@@ -3,13 +3,16 @@
 #include <atomic>
 #include <chrono>
 #include <compare>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <queue>
 #include <set>
 #include <string>
 #include <string_view>
@@ -60,6 +63,12 @@ public:
   }
 
   void destroy_views() noexcept override {
+    alive_.store(false, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(task_mutex_);
+      std::queue<std::function<void()>> empty;
+      task_queue_.swap(empty);
+    }
     output_.reset();
     editor_.reset();
   }
@@ -107,6 +116,48 @@ public:
     }
   }
 
+  void post_main_thread_task(std::function<void()> task) override {
+    if (!task || !alive_.load(std::memory_order_acquire)) {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(task_mutex_);
+      if (!alive_.load(std::memory_order_acquire)) {
+        return;
+      }
+      task_queue_.push(std::move(task));
+    }
+    task_cv_.notify_one();
+  }
+
+  bool drain_main_thread_tasks(int timeout_ms = 0) override {
+    if (!is_main_thread()) {
+      return false;
+    }
+    std::vector<std::function<void()>> batch;
+    {
+      std::unique_lock<std::mutex> lock(task_mutex_);
+      if (task_queue_.empty() && timeout_ms > 0) {
+        task_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                          [this]() { return !task_queue_.empty(); });
+      }
+      while (!task_queue_.empty()) {
+        batch.push_back(std::move(task_queue_.front()));
+        task_queue_.pop();
+      }
+    }
+    for (auto &fn : batch) {
+      if (!alive_.load(std::memory_order_acquire)) {
+        break;
+      }
+      try {
+        fn();
+      } catch (...) {
+      }
+    }
+    return !batch.empty();
+  }
+
   bool is_main_thread() const noexcept override {
     return std::this_thread::get_id() == creator_thread_;
   }
@@ -127,6 +178,10 @@ private:
   }
 
   std::thread::id creator_thread_;
+  std::atomic<bool> alive_{true};
+  std::mutex task_mutex_;
+  std::condition_variable task_cv_;
+  std::queue<std::function<void()>> task_queue_;
   std::unique_ptr<HeadlessScintilla> editor_;
   std::unique_ptr<HeadlessScintilla> output_;
 };
