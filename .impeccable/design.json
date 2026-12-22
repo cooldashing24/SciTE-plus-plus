@@ -1,0 +1,240 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-22T06:23:26Z",
+  "title": "Design System: SciTE++ Classic SciTE Mode",
+  "extensions": {
+    "colorMeta": {
+      "chrome-surface": {
+        "role": "neutral",
+        "displayName": "Chrome Surface",
+        "canonical": "#f3f4f6",
+        "tonalRamp": ["#26292e", "#40454d", "#5b626d", "#7b8390", "#9da4b0", "#bfc5ce", "#e1e4e8", "#f3f4f6"]
+      },
+      "chrome-elevated": {
+        "role": "neutral",
+        "displayName": "Elevated White",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#2b2d30", "#4b4f54", "#6c7178", "#8f949c", "#b3b7be", "#d5d8dc", "#f0f1f3", "#ffffff"]
+      },
+      "chrome-hover": {
+        "role": "neutral",
+        "displayName": "Hover Wash",
+        "canonical": "#e5e7eb",
+        "tonalRamp": ["#25282c", "#3e4248", "#595f67", "#777e88", "#979ea7", "#b8bec6", "#d6dae0", "#e5e7eb"]
+      },
+      "chrome-active": {
+        "role": "neutral",
+        "displayName": "Active Press",
+        "canonical": "#d8dce2",
+        "tonalRamp": ["#23262b", "#3a3f46", "#545b64", "#717882", "#8f96a1", "#b0b6c0", "#cbd0d8", "#d8dce2"]
+      },
+      "chrome-border": {
+        "role": "neutral",
+        "displayName": "Hairline Border",
+        "canonical": "#cfd4dc",
+        "tonalRamp": ["#22262c", "#383e47", "#505864", "#6c7482", "#8a92a0", "#a8afb9", "#c2c8d1", "#cfd4dc"]
+      },
+      "chrome-border-strong": {
+        "role": "neutral",
+        "displayName": "Strong Border",
+        "canonical": "#b4bbc5",
+        "tonalRamp": ["#20242a", "#353b44", "#4d5561", "#677180", "#828c9c", "#9da6b4", "#b4bbc5", "#dde1e6"]
+      },
+      "splitter-top": {
+        "role": "neutral",
+        "displayName": "Splitter Top",
+        "canonical": "#c2c8d1",
+        "tonalRamp": ["#21252b", "#363c46", "#4f5763", "#697382", "#858f9f", "#a3acb9", "#c2c8d1", "#e4e7eb"]
+      },
+      "splitter-bottom": {
+        "role": "neutral",
+        "displayName": "Splitter Bottom",
+        "canonical": "#e1e4e8",
+        "tonalRamp": ["#24282e", "#3c424b", "#575f6b", "#757d8b", "#949ca8", "#b3bac4", "#cdd2d9", "#e1e4e8"]
+      },
+      "workspace-well": {
+        "role": "neutral",
+        "displayName": "Workspace Well",
+        "canonical": "#eef0f3",
+        "tonalRamp": ["#262a2f", "#3f444c", "#5a616c", "#78808c", "#98a0ac", "#b9c0c9", "#d8dce2", "#eef0f3"]
+      },
+      "ink-primary": {
+        "role": "neutral",
+        "displayName": "Primary Ink",
+        "canonical": "#1f2328",
+        "tonalRamp": ["#1f2328", "#353b42", "#4e5660", "#69737f", "#87909b", "#a8b0b9", "#ccd1d7", "#eceef0"]
+      },
+      "ink-secondary": {
+        "role": "neutral",
+        "displayName": "Secondary Ink",
+        "canonical": "#4b5563",
+        "tonalRamp": ["#1f242c", "#323944", "#4b5563", "#646f7f", "#808a99", "#9fa7b3", "#c3c8d0", "#e7e9ed"]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Muted Ink",
+        "canonical": "#59636e",
+        "tonalRamp": ["#1f2429", "#343b42", "#4c555f", "#59636e", "#7a848f", "#9ca4ae", "#c2c7ce", "#e8eaed"]
+      },
+      "ink-disabled": {
+        "role": "neutral",
+        "displayName": "Disabled Ink",
+        "canonical": "#8c959f",
+        "tonalRamp": ["#22262b", "#3a4047", "#535b64", "#6e7782", "#8c959f", "#a9b0b8", "#c8cdd3", "#eaedf0"]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Signal Blue",
+        "canonical": "#0969da",
+        "tonalRamp": ["#032652", "#043b7d", "#0550ae", "#0969da", "#2b85ea", "#5aa3f2", "#9ec9f9", "#ddf4ff"]
+      },
+      "accent-deep": {
+        "role": "primary",
+        "displayName": "Deep Signal Blue",
+        "canonical": "#0550ae",
+        "tonalRamp": ["#021c3d", "#032d63", "#043f8a", "#0550ae", "#1f6fd0", "#4d95e8", "#91bff6", "#d7eaff"]
+      },
+      "accent-border": {
+        "role": "primary",
+        "displayName": "Sky Edge",
+        "canonical": "#80c2f7",
+        "tonalRamp": ["#083254", "#0e4d80", "#176aae", "#2c89d4", "#55a6ea", "#80c2f7", "#b5dcfa", "#e3f2fd"]
+      },
+      "accent-soft": {
+        "role": "primary",
+        "displayName": "Soft Sky",
+        "canonical": "#ddf4ff",
+        "tonalRamp": ["#0c3448", "#134d6b", "#1e688f", "#3488b4", "#5ca8cf", "#8cc7e5", "#b8e0f5", "#ddf4ff"]
+      },
+      "dirty-amber": {
+        "role": "semantic",
+        "displayName": "Dirty Amber",
+        "canonical": "#9a6700",
+        "tonalRamp": ["#3b2700", "#5d3e00", "#7d5300", "#9a6700", "#bf8700", "#d4a72c", "#eac54f", "#fff8c5"]
+      },
+      "danger": {
+        "role": "semantic",
+        "displayName": "Error Crimson",
+        "canonical": "#b42318",
+        "tonalRamp": ["#450c08", "#6d140e", "#911b13", "#b42318", "#d92d20", "#f04438", "#f97066", "#fef3f2"]
+      },
+      "danger-soft": {
+        "role": "semantic",
+        "displayName": "Crimson Mist",
+        "canonical": "#fef3f2",
+        "tonalRamp": ["#4d1915", "#732721", "#993931", "#bd5249", "#d9776f", "#eba19b", "#f7cbc7", "#fef3f2"]
+      },
+      "ok-green": {
+        "role": "semantic",
+        "displayName": "Ready Green",
+        "canonical": "#116329",
+        "tonalRamp": ["#062811", "#0b411b", "#116329", "#1a7f37", "#2da44e", "#56d364", "#8ce09b", "#dafbe1"]
+      }
+    },
+    "typographyMeta": {
+      "ui-body": { "displayName": "UI Body", "purpose": "Inputs, combo entries, and dialog helper text." },
+      "ui-label": { "displayName": "UI Label", "purpose": "Buttons, selects, inactive tabs, and field labels." },
+      "tab-active": { "displayName": "Active Tab", "purpose": "Selected tab title and buffer summary filename." },
+      "status": { "displayName": "Status & Metadata", "purpose": "Tabular status bar readouts and shortcut hints." },
+      "dialog-title": { "displayName": "Dialog Title", "purpose": "Dedicated child dialog headings." }
+    },
+    "shadows": [
+      { "name": "none", "value": "none", "purpose": "All docked chrome bands and child dialogs remain flat." },
+      { "name": "focus-ring", "value": "0 0 0 2px rgba(9, 105, 218, 0.35)", "purpose": "Keyboard focus indicator on controls and inputs." }
+    ],
+    "motion": [
+      { "name": "hover-fast", "value": "120ms ease", "purpose": "Button and border hover transitions." },
+      { "name": "splitter-hover", "value": "100ms ease", "purpose": "Splitter highlight transition on hover/drag." }
+    ],
+    "breakpoints": [
+      { "name": "min-window", "value": "520px", "purpose": "Minimum main window width; toolbar switches to compact icon-only mode below 820px." },
+      { "name": "compact-toolbar", "value": "820px", "purpose": "Threshold below which toolbar buttons hide text labels and retain title/aria-label." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Toolbar Button",
+      "kind": "button",
+      "refersTo": "toolbar-btn",
+      "description": "Compact ghost control for top-bar commands and toggles.",
+      "html": "<button type=\"button\" class=\"ds-toolbar-btn\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"><path d=\"M2.75 2.75h8.6l1.9 1.9v8.6H2.75z\"/><path d=\"M5.25 2.75v3.5h5v-3.5\"/></svg><span>Save</span></button>",
+      "css": ".ds-toolbar-btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #1f2328; font: 500 12px/1.3 -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; } .ds-toolbar-btn:hover { background: #e5e7eb; border-color: #cfd4dc; } .ds-toolbar-btn:active { background: #d8dce2; } .ds-toolbar-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(9,105,218,0.35); }"
+    },
+    {
+      "name": "Document Tab (Active & Dirty)",
+      "kind": "nav",
+      "refersTo": "tab-active",
+      "description": "Single-row document switcher tab with dirty dot and close affordance.",
+      "html": "<div class=\"ds-tab ds-tab-active\"><span class=\"ds-dirty\"></span><span>scite_host.cpp</span><button class=\"ds-tab-close\" aria-label=\"Close\">×</button></div>",
+      "css": ".ds-tab { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-right: 1px solid #cfd4dc; background: #f3f4f6; color: #4b5563; font: 500 12px/1.3 -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; } .ds-tab-active { background: #ffffff; color: #1f2328; font-weight: 600; border-top: 2px solid #0969da; } .ds-dirty { width: 7px; height: 7px; border-radius: 999px; background: #9a6700; } .ds-tab-close { border: 0; background: transparent; color: #59636e; width: 16px; height: 16px; border-radius: 3px; cursor: pointer; } .ds-tab-close:hover { background: #e5e7eb; color: #1f2328; }"
+    },
+    {
+      "name": "Inline Find Flag Toggle",
+      "kind": "chip",
+      "refersTo": "find-flag-active",
+      "description": "Compact toggle chip for Match Case, Whole Word, Word Start, RegExp, Backslash, and Wrap.",
+      "html": "<button type=\"button\" class=\"ds-flag\" aria-pressed=\"true\">Aa</button>",
+      "css": ".ds-flag { height: 22px; padding: 0 6px; border: 1px solid #cfd4dc; border-radius: 4px; background: #ffffff; color: #4b5563; font: 500 11px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; cursor: pointer; } .ds-flag[aria-pressed='true'] { background: #ddf4ff; border-color: #80c2f7; color: #0550ae; } .ds-flag:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(9,105,218,0.35); }"
+    },
+    {
+      "name": "Compact Text Input",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Standard 24px input used in inline Find/Replace strip and child dialog windows.",
+      "html": "<input class=\"ds-input\" type=\"text\" value=\"SciTEHost\" placeholder=\"Find…\" />",
+      "css": ".ds-input { height: 24px; padding: 0 8px; border: 1px solid #cfd4dc; border-radius: 4px; background: #ffffff; color: #1f2328; font: 400 12px/1.3 -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; } .ds-input:hover { border-color: #b4bbc5; } .ds-input:focus { outline: none; border-color: #0969da; box-shadow: 0 0 0 2px rgba(9,105,218,0.35); }"
+    },
+    {
+      "name": "Dialog Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Single default confirm button inside child dialog footers.",
+      "html": "<button type=\"button\" class=\"ds-btn-primary\">Find</button>",
+      "css": ".ds-btn-primary { height: 26px; padding: 0 12px; border: 1px solid #0969da; border-radius: 4px; background: #0969da; color: #ffffff; font: 500 12px/1.3 -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; cursor: pointer; } .ds-btn-primary:hover { background: #0550ae; border-color: #0550ae; } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(9,105,218,0.35); }"
+    },
+    {
+      "name": "Status Bar",
+      "kind": "custom",
+      "refersTo": "status-bar",
+      "description": "Tabular-numeral metadata bar along the bottom edge of Classic SciTE Mode.",
+      "html": "<footer class=\"ds-status\"><span>Ln 42, Col 18</span><span>cpp</span><span>LF</span><span>UTF-8</span><span class=\"ds-ok\">Ready · 38 ms</span></footer>",
+      "css": ".ds-status { display: flex; align-items: center; gap: 10px; height: 24px; padding: 0 10px; background: #f3f4f6; border-top: 1px solid #cfd4dc; color: #4b5563; font: 400 11px/1.3 -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; font-variant-numeric: tabular-nums; } .ds-ok { margin-left: auto; color: #116329; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Precision Instrument Frame",
+    "overview": "Classic SciTE Mode is intentionally quiet, compact, and familiar. The native Scintilla document editor (wEditor) and output pane (wOutput) own the working canvas; React chrome exists only as crisp, non-overlapping frame bands around those native panes—toolbar, tab strip, optional inline Find/Replace strip, splitter, and status bar—plus lightweight dedicated child dialog windows for secondary tasks. Nothing floats transparently over native ScintillaView surfaces.\n\nEvery surface honors macOS desktop restraint and SciTE's low-latency utility: cool neutral gray chrome frames the white native editor well, crisp hairline borders separate adjacent bands without drop shadows, and a single signal blue accent marks keyboard focus, active selection, toggled flags, and primary dialog confirmation.",
+    "keyCharacteristics": [
+      "Non-overlapping docked chrome bands measured in exact integer pixels so native Scintilla views align flush with React layout.",
+      "Flat tonal surfaces separated by 1px hairline borders—no blur, no glassmorphism, no decorative shadows.",
+      "Fixed system sans typography with tabular numerals in the status bar so live caret coordinates never jitter.",
+      "Single restrained accent color for focus, selection, pressed toggles, and primary actions.",
+      "Native OS controls for menus, Open/Save sheets, Alerts, and About; dedicated Tauri child windows for GoLine, TabSize, Parameters, Abbrev, and FindInFiles."
+    ],
+    "rules": [
+      {
+        "name": "The Airspace Boundary Rule",
+        "section": "colors",
+        "body": "React chrome never overlays transparent, absolute, or floating HTML elements on top of wEditor or wOutput. Every expandable bar adds its exact pixel height to the docked vertical chrome budget so native Scintilla panes resize cleanly around it."
+      },
+      {
+        "name": "The Quiet Frame Rule",
+        "section": "colors",
+        "body": "Inactive chrome stays strictly neutral (#f3f4f6 / #4b5563 / #cfd4dc). Signal Blue (#0969da) appears only for focus, active toggle state, active tab indicator, splitter drag, or a dialog's single default button."
+      }
+    ],
+    "dos": [
+      "Do dock every chrome band (toolbar, tab strip, inline Find/Replace strip, status bar) into the exact vertical/horizontal pixel budget and push updated SciteRect bounds to the Native Editor Host on every visibility change.",
+      "Do keep font-variant-numeric: tabular-nums on the status bar (11px) so live cursor updates never cause horizontal shift.",
+      "Do use native OS menus, NSOpenPanel/NSSavePanel, NSAlert, and About—and dedicated lightweight Tauri child windows for GoLine, TabSize, Parameters, Abbrev, and FindInFiles.",
+      "Do provide complete hover, focus-visible, active, toggled, disabled, and error states on every control, using #0969da focus rings and #b42318 error feedback.",
+      "Do keep motion utilitarian and fast (100–150ms ease on hover/color changes only; zero layout animation when resizing native panes)."
+    ],
+    "donts": [
+      "Don't render HTML modal dialogs, popovers, or floating search bars over native ScintillaView panes (WKWebView/AppKit airspace conflict).",
+      "Don't introduce drop shadows, frosted glass/blur, gradients, display fonts, or decorative marketing chrome inside Classic SciTE Mode.",
+      "Don't route keystrokes, SCN_CHARADDED, or full document contents through React/Rust IPC to populate chrome controls or status readouts.",
+      "Don't invent custom SciTE theme colors inside Classic SciTE Mode chrome—editor syntax and background themes come from Scintilla/Lexilla .properties files."
+    ]
+  }
+}
