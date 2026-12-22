@@ -26,6 +26,23 @@ pub enum SciteStatus {
     ErrAbiMismatch = 6,
 }
 
+impl TryFrom<i32> for SciteStatus {
+    type Error = i32;
+
+    fn try_from(value: i32) -> Result<Self, i32> {
+        match value {
+            0 => Ok(Self::Ok),
+            1 => Ok(Self::ErrWrongThread),
+            2 => Ok(Self::ErrInvalidArg),
+            3 => Ok(Self::ErrIo),
+            4 => Ok(Self::ErrUnsupported),
+            5 => Ok(Self::ErrInternal),
+            6 => Ok(Self::ErrAbiMismatch),
+            other => Err(other),
+        }
+    }
+}
+
 #[repr(i32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ScitePane {
@@ -96,8 +113,15 @@ pub union ScitePlatformHandle {
 
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct SciteKeyValue {
+    pub key: *const c_char,
+    pub value: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub struct ScitePlatformWindow {
-    pub kind: ScitePlatformKind,
+    pub kind: i32,
     pub handle: ScitePlatformHandle,
 }
 
@@ -273,36 +297,74 @@ extern "C" {
     pub fn scite_host_create(
         config: *const SciteHostConfig,
         out_host: *mut *mut SciteHost,
-    ) -> SciteStatus;
+    ) -> i32;
     pub fn scite_host_attach(
         host: *mut SciteHost,
         window: *const ScitePlatformWindow,
-    ) -> SciteStatus;
-    pub fn scite_host_detach(host: *mut SciteHost) -> SciteStatus;
+    ) -> i32;
+    pub fn scite_host_detach(host: *mut SciteHost) -> i32;
     pub fn scite_host_destroy(host: *mut SciteHost);
 
     pub fn scite_host_set_pane_rect(
         host: *mut SciteHost,
-        pane: ScitePane,
+        pane: i32,
         rect: *const SciteRect,
         visible: bool,
-    ) -> SciteStatus;
-    pub fn scite_host_focus_pane(host: *mut SciteHost, pane: ScitePane) -> SciteStatus;
+    ) -> i32;
+    pub fn scite_host_focus_pane(host: *mut SciteHost, pane: i32) -> i32;
 
-    pub fn scite_host_new_buffer(host: *mut SciteHost) -> SciteStatus;
-    pub fn scite_host_open_path(host: *mut SciteHost, path_utf8: *const c_char) -> SciteStatus;
-    pub fn scite_host_open_dialog(host: *mut SciteHost) -> SciteStatus;
-    pub fn scite_host_save(host: *mut SciteHost) -> SciteStatus;
-    pub fn scite_host_save_as_path(host: *mut SciteHost, path_utf8: *const c_char) -> SciteStatus;
-    pub fn scite_host_save_dialog(host: *mut SciteHost) -> SciteStatus;
-    pub fn scite_host_close_buffer(host: *mut SciteHost, index: i32) -> SciteStatus;
-    pub fn scite_host_activate_buffer(host: *mut SciteHost, index: i32) -> SciteStatus;
+    pub fn scite_host_new_buffer(host: *mut SciteHost) -> i32;
+    pub fn scite_host_open_path(host: *mut SciteHost, path_utf8: *const c_char) -> i32;
+    pub fn scite_host_open_dialog(host: *mut SciteHost) -> i32;
+    pub fn scite_host_save(host: *mut SciteHost) -> i32;
+    pub fn scite_host_save_as_path(host: *mut SciteHost, path_utf8: *const c_char) -> i32;
+    pub fn scite_host_save_dialog(host: *mut SciteHost) -> i32;
+    pub fn scite_host_save_copy(host: *mut SciteHost, path_utf8: *const c_char) -> i32;
+    pub fn scite_host_export_as(
+        host: *mut SciteHost,
+        format: i32,
+        path_utf8: *const c_char,
+    ) -> i32;
+    pub fn scite_host_close_buffer(host: *mut SciteHost, index: i32) -> i32;
+    pub fn scite_host_activate_buffer(host: *mut SciteHost, index: i32) -> i32;
 
-    pub fn scite_host_execute_command_id(host: *mut SciteHost, idm_cmd_id: i32) -> SciteStatus;
+    pub fn scite_host_execute_command_id(host: *mut SciteHost, idm_cmd_id: i32) -> i32;
+    pub fn scite_host_run_tool_index(host: *mut SciteHost, tool_index: i32) -> i32;
+    pub fn scite_host_stop_execute(host: *mut SciteHost) -> i32;
+    pub fn scite_host_compile_and_run(host: *mut SciteHost) -> i32;
     pub fn scite_host_set_language(
         host: *mut SciteHost,
         language_name: *const c_char,
-    ) -> SciteStatus;
+    ) -> i32;
+
+    pub fn scite_host_goto_line(host: *mut SciteHost, line_1based: i64) -> i32;
+    pub fn scite_host_set_tab_size(
+        host: *mut SciteHost,
+        tab_width: i32,
+        use_tabs: bool,
+    ) -> i32;
+    pub fn scite_host_set_parameters(
+        host: *mut SciteHost,
+        pairs: *const SciteKeyValue,
+        count: usize,
+    ) -> i32;
+
+    pub fn scite_host_get_property(
+        host: *mut SciteHost,
+        key_utf8: *const c_char,
+        out_buf: *mut c_char,
+        cap: usize,
+        out_needed: *mut usize,
+    ) -> i32;
+    pub fn scite_host_localize_string(
+        host: *mut SciteHost,
+        key_utf8: *const c_char,
+        out_buf: *mut c_char,
+        cap: usize,
+        out_needed: *mut usize,
+    ) -> i32;
+
+    pub fn scite_host_request_quit(host: *mut SciteHost, out_allow_quit: *mut bool) -> i32;
 
     pub fn scite_host_last_error(host: *const SciteHost) -> *const c_char;
 }

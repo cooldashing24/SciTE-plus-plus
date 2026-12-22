@@ -125,6 +125,10 @@ body,
   cursor: default;
 }
 
+.toolbar-btn:disabled svg {
+  opacity: 0.6;
+}
+
 .toolbar-btn svg {
   width: 14px;
   height: 14px;
@@ -312,4 +316,9 @@ body,
 
 .status-message[data-tone="ok"] {
   color: var(--ok);
+}
+
+.status-message[data-tone="running"] {
+  color: #0550ae;
+  font-weight: 500;
 }

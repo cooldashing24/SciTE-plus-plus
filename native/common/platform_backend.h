@@ -21,6 +21,13 @@ namespace scite_host {
 using NotifyFn = void (*)(void *ctx, SCNotification *notification);
 using FocusChangedFn = void (*)(void *ctx, ScitePane pane);
 
+enum class MessageBoxChoiceKind : int {
+  ok = 0,
+  cancel = 1,
+  yes = 2,
+  no = 3,
+};
+
 /**
  * Compile-time platform backend seam between SciTEHost (native/common/)
  * and concrete hosts:
@@ -92,6 +99,26 @@ public:
   virtual SciteStatus save_dialog(SciTEBase *owner) {
     (void)owner;
     return SCITE_ERR_UNSUPPORTED;
+  }
+
+  /** Optional native save panel that passes the selected UTF-8 path to on_selected.
+   *  Used for Save a Copy and Export (HTML/RTF/PDF/TeX/XML). */
+  virtual SciteStatus
+  save_path_dialog(SciTEBase *owner, const std::string &suggested_name,
+                   std::function<void(const char *path_utf8)> on_selected) {
+    (void)owner;
+    (void)suggested_name;
+    (void)on_selected;
+    return SCITE_ERR_UNSUPPORTED;
+  }
+
+  /** Optional native alert dialog (style uses SciTEBase mbs* bitflags).
+   *  Headless backends return MessageBoxChoiceKind::ok by default. */
+  virtual MessageBoxChoiceKind message_box(const std::string &message_utf8,
+                                           int style) {
+    (void)message_utf8;
+    (void)style;
+    return MessageBoxChoiceKind::ok;
   }
 };
 

@@ -107,7 +107,7 @@ pub struct MenuState {
     pub removed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobState {
     pub running: bool,
@@ -146,6 +146,7 @@ pub struct HostSnapshot {
     pub cursor: Option<CursorStatus>,
     pub focused_pane: PaneKind,
     pub chrome: ChromeVisibility,
+    pub job: JobState,
     pub status_text: String,
     pub last_error: String,
 }
@@ -160,6 +161,7 @@ impl Default for HostSnapshot {
             cursor: None,
             focused_pane: PaneKind::None,
             chrome: ChromeVisibility::default(),
+            job: JobState::default(),
             status_text: String::new(),
             last_error: String::new(),
         }
@@ -190,10 +192,9 @@ impl HostSnapshot {
             OwnedSciteEvent::CursorStatus(cursor) => self.cursor = Some(cursor.clone()),
             OwnedSciteEvent::FocusChanged(pane) => self.focused_pane = *pane,
             OwnedSciteEvent::ChromeVisibility(chrome) => self.chrome = chrome.clone(),
+            OwnedSciteEvent::JobStateChanged(job) => self.job = job.clone(),
             OwnedSciteEvent::Error(err) => self.last_error = err.message.clone(),
-            OwnedSciteEvent::MenuStateChanged(_)
-            | OwnedSciteEvent::OpenChildDialog(_)
-            | OwnedSciteEvent::JobStateChanged(_) => {}
+            OwnedSciteEvent::MenuStateChanged(_) | OwnedSciteEvent::OpenChildDialog(_) => {}
         }
     }
 }
@@ -226,6 +227,15 @@ pub unsafe fn copy_scite_event(event: *const SciteEvent) -> Option<OwnedSciteEve
             let payload = ev.data.tab_list;
             let mut items = Vec::new();
             if !payload.items.is_null() && payload.count > 0 {
+                const MAX_TAB_COUNT: usize = 4096;
+                let byte_len = payload
+                    .count
+                    .checked_mul(size_of::<crate::ffi::SciteTabInfo>());
+                if payload.count > MAX_TAB_COUNT
+                    || !byte_len.is_some_and(|n| n <= isize::MAX as usize)
+                {
+                    return None;
+                }
                 let slice = std::slice::from_raw_parts(payload.items, payload.count);
                 items.reserve(slice.len());
                 for item in slice {
@@ -358,6 +368,26 @@ mod tests {
                 copy_scite_event(&unknown_pane),
                 Some(OwnedSciteEvent::FocusChanged(PaneKind::None))
             );
+
+            let dummy = SciteTabInfo {
+                index: 0,
+                title: std::ptr::null(),
+                file_path: std::ptr::null(),
+                dirty: false,
+                read_only: false,
+            };
+            let huge_tabs = SciteEvent {
+                struct_size: size_of::<SciteEvent>() as u32,
+                kind: SciteEventKind::TabListChanged as i32,
+                data: SciteEventData {
+                    tab_list: SciteTabListPayload {
+                        items: &dummy,
+                        count: 5000,
+                        active_index: 0,
+                    },
+                },
+            };
+            assert_eq!(copy_scite_event(&huge_tabs), None);
         }
     }
 

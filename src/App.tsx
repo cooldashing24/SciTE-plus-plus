@@ -24,19 +24,69 @@ import type {
   CursorStatus,
   HostError,
   HostSnapshot,
+  JobState,
+  LanguageEntry,
   ScitePane,
   TabListState,
 } from "./types";
 
-const PRESET_LANGUAGES: Array<{ value: string; label: string }> = [
-  { value: "null", label: "Plain Text" },
-  { value: "cpp", label: "C++" },
-  { value: "python", label: "Python" },
-  { value: "rust", label: "Rust" },
-  { value: "json", label: "JSON" },
-  { value: "markdown", label: "Markdown" },
-  { value: "bash", label: "Shell" },
-];
+const INITIAL_JOB: JobState = {
+  running: false,
+  commandLabel: "",
+};
+
+const LEXER_TO_EXT_ALIAS: Record<string, string> = {
+  null: "txt",
+  cpp: "c",
+  hypertext: "html",
+  bash: "sh",
+  props: "properties",
+  makefile: "mak",
+  errorlist: "err",
+};
+
+function resolveSelectedLanguageExt(
+  languages: LanguageEntry[],
+  activeBuffer: ActiveBufferState | null
+): string {
+  if (!activeBuffer) {
+    return "txt";
+  }
+  const path = activeBuffer.filePath;
+  if (path) {
+    const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    const base = slash >= 0 ? path.slice(slash + 1) : path;
+    const dot = base.lastIndexOf(".");
+    if (dot >= 0 && dot < base.length - 1) {
+      const ext = base.slice(dot + 1).toLowerCase();
+      const byExt = languages.find((l) => l.extension.toLowerCase() === ext);
+      if (byExt) {
+        return byExt.extension;
+      }
+    }
+  }
+  const langLower = (activeBuffer.language || "").toLowerCase();
+  if (!langLower || langLower === "null") {
+    const plain = languages.find((l) => l.extension.toLowerCase() === "txt");
+    return plain ? plain.extension : "null";
+  }
+  const exact = languages.find(
+    (l) =>
+      l.extension.toLowerCase() === langLower ||
+      l.label.toLowerCase() === langLower
+  );
+  if (exact) {
+    return exact.extension;
+  }
+  const alias = LEXER_TO_EXT_ALIAS[langLower];
+  if (alias) {
+    const byAlias = languages.find((l) => l.extension.toLowerCase() === alias);
+    if (byAlias) {
+      return byAlias.extension;
+    }
+  }
+  return activeBuffer.language || "null";
+}
 
 const INITIAL_CHROME: ChromeVisibility = {
   showToolbar: true,
@@ -99,6 +149,22 @@ function IconOutput() {
   );
 }
 
+function IconPlay() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4.5 3.25v9.5L12.5 8z" />
+    </svg>
+  );
+}
+
+function IconStop() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="4" y="4" width="8" height="8" rx="1" />
+    </svg>
+  );
+}
+
 export default function App() {
   const [attached, setAttached] = useState(false);
   const [startupMs, setStartupMs] = useState<number | null>(null);
@@ -107,6 +173,8 @@ export default function App() {
   const [cursor, setCursor] = useState<CursorStatus | null>(null);
   const [focusedPane, setFocusedPane] = useState<ScitePane>("none");
   const [chrome, setChrome] = useState<ChromeVisibility>(INITIAL_CHROME);
+  const [job, setJob] = useState<JobState>(INITIAL_JOB);
+  const [languages, setLanguages] = useState<LanguageEntry[]>([]);
   const [statusText, setStatusText] = useState("");
   const [lastError, setLastError] = useState("");
   const [pathDraft, setPathDraft] = useState("");
@@ -119,6 +187,16 @@ export default function App() {
 
   const dragStartRef = useRef<{ startY: number; startHeight: number } | null>(null);
 
+  const fetchLanguages = useCallback(() => {
+    void invoke<LanguageEntry[]>("get_languages")
+      .then((list) => {
+        setLanguages(list);
+      })
+      .catch((err) => {
+        setLastError(String(err));
+      });
+  }, []);
+
   const applySnapshot = useCallback((snap: HostSnapshot) => {
     setAttached(snap.attached);
     setStartupMs(snap.startupMs);
@@ -127,6 +205,7 @@ export default function App() {
     setCursor(snap.cursor);
     setFocusedPane(snap.focusedPane);
     setChrome(snap.chrome);
+    setJob(snap.job ?? INITIAL_JOB);
     setStatusText(snap.statusText);
     setLastError(snap.lastError);
   }, []);
@@ -141,6 +220,7 @@ export default function App() {
           setAttached(true);
           setStartupMs(ev.payload);
           setLastError("");
+          fetchLanguages();
         }),
         listen<TabListState>("scite-tab-list", (ev) => {
           setTabs(ev.payload);
@@ -176,6 +256,9 @@ export default function App() {
         listen<ChromeVisibility>("scite-chrome-visibility", (ev) => {
           setChrome(ev.payload);
         }),
+        listen<JobState>("scite-job-state", (ev) => {
+          setJob(ev.payload);
+        }),
         listen<HostError>("scite-error", (ev) => {
           setLastError(ev.payload.message);
         }),
@@ -190,15 +273,22 @@ export default function App() {
       const snapshot = await invoke<HostSnapshot>("get_host_state");
       if (active) {
         applySnapshot(snapshot);
+        if (snapshot.attached) {
+          fetchLanguages();
+        }
       }
     };
 
-    void bind();
+    void bind().catch((err) => {
+      if (active) {
+        setLastError(String(err));
+      }
+    });
     return () => {
       active = false;
       unsubs.forEach((fn) => fn());
     };
-  }, [applySnapshot]);
+  }, [applySnapshot, fetchLanguages]);
 
   useEffect(() => {
     const onResize = () => {
@@ -244,8 +334,7 @@ export default function App() {
 
   const handleSave = () => {
     setLastError("");
-    const cmd = activeBuffer?.filePath ? "save" : "save_dialog";
-    void invoke(cmd).catch((err) => {
+    void invoke("save").catch((err) => {
       setLastError(String(err));
     });
   };
@@ -294,14 +383,25 @@ export default function App() {
 
   const fileTitle = activeBuffer?.title || "Untitled";
   const isDirty = activeBuffer?.dirty ?? false;
-  const languageValue = activeBuffer?.language || "null";
+  const languageValue = useMemo(
+    () => resolveSelectedLanguageExt(languages, activeBuffer),
+    [languages, activeBuffer]
+  );
   const tabCount = tabs.items.length;
 
   const statusMessage =
     lastError ||
-    statusText ||
-    (startupMs !== null ? `Ready · ${startupMs.toFixed(0)} ms` : "Attaching…");
-  const statusTone = lastError ? "error" : attached ? "ok" : "neutral";
+    (job.running
+      ? `Running: ${job.commandLabel || "command"}`
+      : statusText ||
+        (startupMs !== null ? `Ready · ${startupMs.toFixed(0)} ms` : "Attaching…"));
+  const statusTone = lastError
+    ? "error"
+    : job.running
+      ? "running"
+      : attached
+        ? "ok"
+        : "neutral";
 
   return (
     <div className="app-shell">
@@ -351,17 +451,22 @@ export default function App() {
             className="toolbar-select"
             aria-label="Language"
             value={languageValue}
+            disabled={languages.length === 0}
             onChange={(e) =>
               void invoke("set_language", { name: e.target.value }).catch((err) =>
                 setLastError(String(err))
               )
             }
           >
-            {!PRESET_LANGUAGES.some((lang) => lang.value === languageValue) && (
-              <option value={languageValue}>{languageValue}</option>
+            {languages.length === 0 && (
+              <option value={languageValue}>Plain Text</option>
             )}
-            {PRESET_LANGUAGES.map((lang) => (
-              <option key={lang.value} value={lang.value}>
+            {languages.length > 0 &&
+              !languages.some((lang) => lang.extension === languageValue) && (
+                <option value={languageValue}>{languageValue}</option>
+              )}
+            {languages.map((lang) => (
+              <option key={lang.idmId} value={lang.extension || lang.label}>
                 {lang.label}
               </option>
             ))}
@@ -376,6 +481,38 @@ export default function App() {
           >
             <IconOutput />
             <span>Output</span>
+          </button>
+
+          <button
+            type="button"
+            className="toolbar-btn"
+            disabled={!attached || job.running}
+            onClick={() => {
+              setLastError("");
+              void invoke("compile_and_run").catch((err) =>
+                setLastError(String(err))
+              );
+            }}
+            title="Compile & Run (Cmd+R)"
+          >
+            <IconPlay />
+            <span>Run</span>
+          </button>
+
+          <button
+            type="button"
+            className="toolbar-btn"
+            disabled={!attached || !job.running}
+            onClick={() => {
+              setLastError("");
+              void invoke("stop_execute").catch((err) =>
+                setLastError(String(err))
+              );
+            }}
+            title="Stop Executing (Cmd+.)"
+          >
+            <IconStop />
+            <span>Stop</span>
           </button>
         </div>
 

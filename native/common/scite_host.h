@@ -104,6 +104,7 @@ public:
   void emit_focus_changed(ScitePane pane) noexcept;
   void emit_job_state_changed(bool running, const char *label) noexcept;
   void emit_error(SciteStatus code, const char *message) noexcept;
+  void replay_initial_state();
 
 protected:
   // SciTEBase 46 pure-virtual hooks
@@ -179,6 +180,8 @@ private:
   static SciteEvent make_event(SciteEventKind kind) noexcept;
   void emit_event(const SciteEvent &ev) noexcept;
   void emit_menu_state(int itemID, const MenuItemState &state) noexcept;
+  void sync_extra_menu_states();
+  void export_via_dialog(int32_t format, const char *ext);
   void maybe_emit_cursor_status() noexcept;
   void refresh_homes();
   bool is_valid_command_id(int32_t cmd_id) const noexcept;

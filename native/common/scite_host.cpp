@@ -446,9 +446,90 @@ bool SciTEHostImpl::initialise() {
   }
   initialised_ = true;
   CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return true;
+}
+
+void SciTEHostImpl::replay_initial_state() {
+  if (!initialised_) {
+    return;
+  }
+  CheckMenus();
+  sync_extra_menu_states();
+  for (const auto &[item_id, state] : menu_states_) {
+    emit_menu_state(item_id, state);
+  }
+  emit_chrome_visibility();
+  emit_tab_list_changed();
+  emit_active_buffer_changed();
+}
+
+void SciTEHostImpl::sync_extra_menu_states() {
+  if (!wEditor.CanCall()) {
+    return;
+  }
+  const SA::EndOfLine eol = wEditor.EOLMode();
+  CheckAMenuItem(IDM_EOL_CRLF, eol == SA::EndOfLine::CrLf);
+  CheckAMenuItem(IDM_EOL_CR, eol == SA::EndOfLine::Cr);
+  CheckAMenuItem(IDM_EOL_LF, eol == SA::EndOfLine::Lf);
+
+  const Buffer *buf = CurrentBufferConst();
+  const UniMode mode = buf ? buf->unicodeMode : UniMode::uni8Bit;
+  CheckAMenuItem(IDM_ENCODING_DEFAULT, mode == UniMode::uni8Bit);
+  CheckAMenuItem(IDM_ENCODING_UCS2BE, mode == UniMode::uni16BE);
+  CheckAMenuItem(IDM_ENCODING_UCS2LE, mode == UniMode::uni16LE);
+  CheckAMenuItem(IDM_ENCODING_UTF8, mode == UniMode::utf8);
+  CheckAMenuItem(IDM_ENCODING_UCOOKIE, mode == UniMode::cookie);
+
+  if (languageMenu.empty()) {
+    return;
+  }
+  std::string ext_target;
+  if (buf && !buf->overrideExtension.empty()) {
+    const std::string &ov = buf->overrideExtension;
+    const size_t dot = ov.rfind('.');
+    ext_target = to_lower_ascii(dot == std::string::npos ? ov : ov.substr(dot + 1));
+  } else if (buf && !buf->file.IsUntitled()) {
+    ext_target = to_lower_ascii(buf->file.Extension().AsUTF8());
+  }
+  const std::string active_lexer = to_lower_ascii(wEditor.LexerLanguage());
+
+  size_t matched = languageMenu.size();
+  if (!ext_target.empty()) {
+    for (size_t i = 0; i < languageMenu.size(); ++i) {
+      if (to_lower_ascii(languageMenu[i].extension) == ext_target) {
+        matched = i;
+        break;
+      }
+    }
+  }
+  if (matched == languageMenu.size() &&
+      (active_lexer.empty() || active_lexer == "null")) {
+    for (size_t i = 0; i < languageMenu.size(); ++i) {
+      const std::string menu_ext = to_lower_ascii(languageMenu[i].extension);
+      if (menu_ext == "txt") {
+        matched = i;
+        break;
+      }
+    }
+  }
+  if (matched == languageMenu.size() && !active_lexer.empty()) {
+    for (size_t i = 0; i < languageMenu.size(); ++i) {
+      const std::string menu_ext = to_lower_ascii(languageMenu[i].extension);
+      if (!menu_ext.empty() &&
+          to_lower_ascii(props.GetNewExpandString("lexer.", "x." + menu_ext)) ==
+              active_lexer) {
+        matched = i;
+        break;
+      }
+    }
+  }
+
+  for (size_t i = 0; i < languageMenu.size(); ++i) {
+    CheckAMenuItem(IDM_LANGUAGE + static_cast<int>(i), i == matched);
+  }
 }
 
 void SciTEHostImpl::scintilla_notify_trampoline(void *ctx,
@@ -488,6 +569,7 @@ void SciTEHostImpl::Notify(SCNotification *notification) {
 SciteStatus SciTEHostImpl::new_buffer() {
   New();
   CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return SCITE_OK;
@@ -521,6 +603,7 @@ SciteStatus SciTEHostImpl::open_path(const char *path_utf8) {
     return SCITE_ERR_IO;
   }
   CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return SCITE_OK;
@@ -644,6 +727,7 @@ SciteStatus SciTEHostImpl::activate_buffer(int32_t index) {
   }
   SetDocumentAt(index);
   CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return SCITE_OK;
@@ -739,6 +823,7 @@ SciteStatus SciTEHostImpl::execute_command_id(int32_t idm_cmd_id) {
   }
   MenuCommand(idm_cmd_id, 0);
   CheckMenus();
+  sync_extra_menu_states();
   if (is_chrome_command(idm_cmd_id)) {
     emit_chrome_visibility();
   }
@@ -763,6 +848,7 @@ SciteStatus SciTEHostImpl::reload_properties() {
   ReadProperties();
   wEditor.ColouriseAll();
   CheckMenus();
+  sync_extra_menu_states();
   emit_active_buffer_changed();
   return SCITE_OK;
 }
@@ -875,6 +961,7 @@ SciteStatus SciTEHostImpl::set_language(const char *language_name) {
     return SCITE_ERR_INVALID_ARG;
   }
   CheckMenus();
+  sync_extra_menu_states();
   emit_active_buffer_changed();
   return SCITE_OK;
 }
@@ -1126,6 +1213,7 @@ SciteStatus SciTEHostImpl::load_session(const char *path_utf8) {
   LoadSessionFile(session_path.AsInternal());
   RestoreSession();
   CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return SCITE_OK;
@@ -1179,12 +1267,52 @@ bool SciTEHostImpl::OpenDialog(const FilePath &, const GUI::gui_string &) {
 bool SciTEHostImpl::SaveAsDialog() {
   return backend_ && backend_->save_dialog(this) == SCITE_OK;
 }
-void SciTEHostImpl::SaveACopy() {}
-void SciTEHostImpl::SaveAsHTML() {}
-void SciTEHostImpl::SaveAsRTF() {}
-void SciTEHostImpl::SaveAsPDF() {}
-void SciTEHostImpl::SaveAsTEX() {}
-void SciTEHostImpl::SaveAsXML() {}
+void SciTEHostImpl::export_via_dialog(int32_t format, const char *ext) {
+  if (!backend_) {
+    return;
+  }
+  std::string suggested = filePath.IsUntitled() ? "Untitled" : filePath.BaseName().AsUTF8();
+  suggested += ext;
+  const SciteStatus st = backend_->save_path_dialog(
+      this, suggested, [this, format](const char *path_utf8) {
+        if (!path_utf8 || path_utf8[0] == '\0') {
+          return;
+        }
+        const SciteStatus ex_st = export_as(format, path_utf8);
+        if (ex_st != SCITE_OK) {
+          emit_error(ex_st, last_error());
+        }
+      });
+  if (st != SCITE_OK && st != SCITE_ERR_UNSUPPORTED) {
+    emit_error(st, last_error());
+  }
+}
+
+void SciTEHostImpl::SaveACopy() {
+  if (!backend_) {
+    return;
+  }
+  const std::string suggested =
+      filePath.IsUntitled() ? "Untitled-copy.txt" : filePath.Name().AsUTF8();
+  const SciteStatus st = backend_->save_path_dialog(
+      this, suggested, [this](const char *path_utf8) {
+        if (!path_utf8 || path_utf8[0] == '\0') {
+          return;
+        }
+        const SciteStatus copy_st = save_copy(path_utf8);
+        if (copy_st != SCITE_OK) {
+          emit_error(copy_st, last_error());
+        }
+      });
+  if (st != SCITE_OK && st != SCITE_ERR_UNSUPPORTED) {
+    emit_error(st, last_error());
+  }
+}
+void SciTEHostImpl::SaveAsHTML() { export_via_dialog(SCITE_EXPORT_HTML, ".html"); }
+void SciTEHostImpl::SaveAsRTF() { export_via_dialog(SCITE_EXPORT_RTF, ".rtf"); }
+void SciTEHostImpl::SaveAsPDF() { export_via_dialog(SCITE_EXPORT_PDF, ".pdf"); }
+void SciTEHostImpl::SaveAsTEX() { export_via_dialog(SCITE_EXPORT_TEX, ".tex"); }
+void SciTEHostImpl::SaveAsXML() { export_via_dialog(SCITE_EXPORT_XML, ".xml"); }
 
 FilePath SciTEHostImpl::GetDefaultDirectory() {
   return FilePath(GUI::StringFromUTF8(resolved_default_home_));
@@ -1203,11 +1331,27 @@ FilePath SciTEHostImpl::GetSciteUserHome() {
 void SciTEHostImpl::Find() {}
 
 SciTEBase::MessageBoxChoice SciTEHostImpl::WindowMessageBox(
-    GUI::Window &, const GUI::gui_string &, MessageBoxStyle) {
+    GUI::Window &, const GUI::gui_string &msg, MessageBoxStyle style) {
   if (capturing_save_failure_) {
     save_failed_ = true;
+    return MessageBoxChoice::ok;
   }
-  return MessageBoxChoice::ok;
+  if (!backend_) {
+    return MessageBoxChoice::ok;
+  }
+  const MessageBoxChoiceKind choice =
+      backend_->message_box(GUI::UTF8FromString(msg), style);
+  switch (choice) {
+  case MessageBoxChoiceKind::cancel:
+    return MessageBoxChoice::cancel;
+  case MessageBoxChoiceKind::yes:
+    return MessageBoxChoice::yes;
+  case MessageBoxChoiceKind::no:
+    return MessageBoxChoice::no;
+  case MessageBoxChoiceKind::ok:
+  default:
+    return MessageBoxChoice::ok;
+  }
 }
 
 void SciTEHostImpl::FindMessageBox(const std::string &, const std::string *) {}
@@ -1662,7 +1806,11 @@ SciteStatus scite_host_attach(SciteHost *host,
       impl.set_last_error("window must not be null");
       return SCITE_ERR_INVALID_ARG;
     }
-    return impl.backend().attach(window);
+    const SciteStatus st = impl.backend().attach(window);
+    if (st == SCITE_OK) {
+      impl.replay_initial_state();
+    }
+    return st;
   });
 }
 

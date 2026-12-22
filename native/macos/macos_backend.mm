@@ -53,11 +53,16 @@ bool valid_rect(const SciteRect *rect) noexcept {
   if (!rect) {
     return false;
   }
+  constexpr double kMaxCoord = 65536.0;
   return std::isfinite(rect->x) && std::isfinite(rect->y) &&
          std::isfinite(rect->width) && std::isfinite(rect->height) &&
          std::isfinite(rect->viewport_w) && std::isfinite(rect->viewport_h) &&
-         rect->width >= 0.0 && rect->height >= 0.0 &&
-         rect->viewport_w >= 0.0 && rect->viewport_h >= 0.0;
+         rect->x >= -kMaxCoord && rect->x <= kMaxCoord &&
+         rect->y >= -kMaxCoord && rect->y <= kMaxCoord &&
+         rect->width >= 0.0 && rect->width <= kMaxCoord &&
+         rect->height >= 0.0 && rect->height <= kMaxCoord &&
+         rect->viewport_w >= 0.0 && rect->viewport_w <= kMaxCoord &&
+         rect->viewport_h >= 0.0 && rect->viewport_h <= kMaxCoord;
 }
 
 } // namespace
@@ -86,6 +91,7 @@ bool valid_rect(const SciteRect *rect) noexcept {
 @property(nonatomic, assign) BOOL hasEmittedFocus;
 @property(nonatomic, assign) ScitePane lastEmittedPane;
 @property(nonatomic, assign) BOOL alive;
+@property(nonatomic, weak) NSSavePanel *activePanel;
 
 - (BOOL)createViewsWithNotify:(scite_host::NotifyFn)notify ctx:(void *)ctx;
 - (void)destroyViews;
@@ -97,6 +103,10 @@ bool valid_rect(const SciteRect *rect) noexcept {
 - (SciteStatus)focusPane:(ScitePane)pane;
 - (SciteStatus)presentOpenDialogForHost:(scite_host::SciTEHostImpl *)impl;
 - (SciteStatus)presentSaveDialogForHost:(scite_host::SciTEHostImpl *)impl;
+- (SciteStatus)presentSavePathDialogWithName:(NSString *)suggestedName
+                                    callback:(std::function<void(const char *)>)callback;
+- (scite_host::MessageBoxChoiceKind)presentMessageBox:(NSString *)message
+                                                style:(int)style;
 - (void)applyLayout;
 - (void)installObservers;
 - (void)teardownObservers;
@@ -244,8 +254,14 @@ bool valid_rect(const SciteRect *rect) noexcept {
 }
 
 - (void)windowWillClose:(NSNotification *)note {
-  if (note.object == self.window) {
-    [self teardownObservers];
+  @try {
+    try {
+      if (note.object == self.window) {
+        [self teardownObservers];
+      }
+    } catch (...) {
+    }
+  } @catch (__unused NSException *ex) {
   }
 }
 
@@ -286,6 +302,20 @@ bool valid_rect(const SciteRect *rect) noexcept {
 }
 
 - (SciteStatus)detachWindow {
+  // Cancel any active modal sheet before tearing down observers/views.
+  NSSavePanel *panel = self.activePanel;
+  self.activePanel = nil;
+  if (panel) {
+    @try {
+      if (self.window && panel.sheetParent == self.window) {
+        [self.window endSheet:panel returnCode:NSModalResponseCancel];
+      } else {
+        [panel cancel:nil];
+      }
+    } @catch (__unused NSException *ex) {
+    }
+  }
+
   // Prototype-verified rule: remove NSNotificationCenter and firstResponder KVO
   // observers BEFORE calling removeFromSuperview.
   [self teardownObservers];
@@ -407,37 +437,46 @@ bool valid_rect(const SciteRect *rect) noexcept {
 }
 
 - (void)contentViewFrameDidChange:(__unused NSNotification *)note {
-  if (![NSThread isMainThread] || !self.alive) {
-    return;
+  @try {
+    try {
+      if (![NSThread isMainThread] || !self.alive) {
+        return;
+      }
+      [self applyLayout];
+    } catch (...) {
+    }
+  } @catch (__unused NSException *ex) {
   }
-  [self applyLayout];
 }
 
 - (void)updateFocusFromResponder:(NSResponder *)responder {
-  BOOL isEditor = NO;
-  BOOL isOutput = NO;
-  if ([responder isKindOfClass:[NSView class]]) {
-    NSView *v = (NSView *)responder;
-    if (self.editorView != nil &&
-        (v == self.editorView || [v isDescendantOf:self.editorView])) {
-      isEditor = YES;
-    } else if (self.outputView != nil &&
-               (v == self.outputView || [v isDescendantOf:self.outputView])) {
-      isOutput = YES;
-    }
-  }
-  self.editorFocused = isEditor;
-  self.outputFocused = isOutput;
-  ScitePane nextPane = isEditor ? SCITE_PANE_EDITOR
-                                : (isOutput ? SCITE_PANE_OUTPUT : SCITE_PANE_NONE);
-  if (self.alive && self.focusFn &&
-      (!self.hasEmittedFocus || nextPane != self.lastEmittedPane)) {
-    self.hasEmittedFocus = YES;
-    self.lastEmittedPane = nextPane;
+  @try {
     try {
-      self.focusFn(self.focusCtx, nextPane);
+      BOOL isEditor = NO;
+      BOOL isOutput = NO;
+      if ([responder isKindOfClass:[NSView class]]) {
+        NSView *v = (NSView *)responder;
+        if (self.editorView != nil &&
+            (v == self.editorView || [v isDescendantOf:self.editorView])) {
+          isEditor = YES;
+        } else if (self.outputView != nil &&
+                   (v == self.outputView || [v isDescendantOf:self.outputView])) {
+          isOutput = YES;
+        }
+      }
+      self.editorFocused = isEditor;
+      self.outputFocused = isOutput;
+      ScitePane nextPane = isEditor ? SCITE_PANE_EDITOR
+                                    : (isOutput ? SCITE_PANE_OUTPUT : SCITE_PANE_NONE);
+      if (self.alive && self.focusFn &&
+          (!self.hasEmittedFocus || nextPane != self.lastEmittedPane)) {
+        self.hasEmittedFocus = YES;
+        self.lastEmittedPane = nextPane;
+        self.focusFn(self.focusCtx, nextPane);
+      }
     } catch (...) {
     }
+  } @catch (__unused NSException *ex) {
   }
 }
 
@@ -445,26 +484,38 @@ bool valid_rect(const SciteRect *rect) noexcept {
                       ofObject:(id)object
                         change:(NSDictionary<NSKeyValueChangeKey, id> *)change
                        context:(void *)context {
-  if (context == kFirstResponderKVOContext && object == self.window &&
-      [keyPath isEqualToString:@"firstResponder"]) {
-    NSResponder *fr = change[NSKeyValueChangeNewKey];
-    if (fr == (id)[NSNull null]) {
-      fr = nil;
+  @try {
+    try {
+      if (context == kFirstResponderKVOContext && object == self.window &&
+          [keyPath isEqualToString:@"firstResponder"]) {
+        NSResponder *fr = change[NSKeyValueChangeNewKey];
+        if (fr == (id)[NSNull null]) {
+          fr = nil;
+        }
+        [self updateFocusFromResponder:fr];
+        return;
+      }
+      [super observeValueForKeyPath:keyPath
+                           ofObject:object
+                             change:change
+                            context:context];
+    } catch (...) {
     }
-    [self updateFocusFromResponder:fr];
-    return;
+  } @catch (__unused NSException *ex) {
   }
-  [super observeValueForKeyPath:keyPath
-                       ofObject:object
-                         change:change
-                        context:context];
 }
 
 - (void)notification:(SCNotification *)notification {
-  if (!self.alive || !notification || !self.notifyFn) {
-    return;
+  @try {
+    try {
+      if (!self.alive || !notification || !self.notifyFn) {
+        return;
+      }
+      self.notifyFn(self.notifyCtx, notification);
+    } catch (...) {
+    }
+  } @catch (__unused NSException *ex) {
   }
-  self.notifyFn(self.notifyCtx, notification);
 }
 
 - (SciteStatus)presentOpenDialogForHost:(scite_host::SciTEHostImpl *)impl {
@@ -481,10 +532,14 @@ bool valid_rect(const SciteRect *rect) noexcept {
     @try {
       try {
         SciteMacHostBridge *strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf.alive) {
+        if (strongSelf && strongSelf.activePanel == panel) {
+          strongSelf.activePanel = nil;
+        }
+        if (!strongSelf || !strongSelf.alive || !strongSelf.attached) {
           return;
         }
-        if (result == NSModalResponseOK && panel.URL != nil) {
+        if (result == NSModalResponseOK && panel.URL != nil &&
+            panel.URL.isFileURL) {
           const char *utf8 = panel.URL.path.UTF8String;
           if (utf8 && utf8[0] != '\0') {
             SciteStatus st = impl->open_path(utf8);
@@ -502,6 +557,7 @@ bool valid_rect(const SciteRect *rect) noexcept {
     }
   };
 
+  self.activePanel = panel;
   if (self.window && self.window.isVisible) {
     [panel beginSheetModalForWindow:self.window
                   completionHandler:handleResult];
@@ -523,10 +579,14 @@ bool valid_rect(const SciteRect *rect) noexcept {
     @try {
       try {
         SciteMacHostBridge *strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf.alive) {
+        if (strongSelf && strongSelf.activePanel == panel) {
+          strongSelf.activePanel = nil;
+        }
+        if (!strongSelf || !strongSelf.alive || !strongSelf.attached) {
           return;
         }
-        if (result == NSModalResponseOK && panel.URL != nil) {
+        if (result == NSModalResponseOK && panel.URL != nil &&
+            panel.URL.isFileURL) {
           const char *utf8 = panel.URL.path.UTF8String;
           if (utf8 && utf8[0] != '\0') {
             SciteStatus st = impl->save_as_path(utf8);
@@ -544,6 +604,7 @@ bool valid_rect(const SciteRect *rect) noexcept {
     }
   };
 
+  self.activePanel = panel;
   if (self.window && self.window.isVisible) {
     [panel beginSheetModalForWindow:self.window
                   completionHandler:handleResult];
@@ -551,6 +612,106 @@ bool valid_rect(const SciteRect *rect) noexcept {
     handleResult([panel runModal]);
   }
   return SCITE_OK;
+}
+
+- (SciteStatus)presentSavePathDialogWithName:(NSString *)suggestedName
+                                    callback:(std::function<void(const char *)>)callback {
+  if (!callback) {
+    return SCITE_ERR_INVALID_ARG;
+  }
+  NSSavePanel *panel = [NSSavePanel savePanel];
+  panel.canCreateDirectories = YES;
+  if (suggestedName && suggestedName.length > 0) {
+    panel.nameFieldStringValue = suggestedName;
+  }
+
+  auto sharedCallback =
+      std::make_shared<std::function<void(const char *)>>(std::move(callback));
+  __weak SciteMacHostBridge *weakSelf = self;
+  auto handleResult = ^(NSModalResponse result) {
+    @try {
+      try {
+        SciteMacHostBridge *strongSelf = weakSelf;
+        if (strongSelf && strongSelf.activePanel == panel) {
+          strongSelf.activePanel = nil;
+        }
+        if (!strongSelf || !strongSelf.alive || !strongSelf.attached) {
+          return;
+        }
+        if (result == NSModalResponseOK && panel.URL != nil &&
+            panel.URL.isFileURL) {
+          const char *utf8 = panel.URL.path.UTF8String;
+          if (utf8 && utf8[0] != '\0') {
+            (*sharedCallback)(utf8);
+          }
+        }
+        if (strongSelf.window && strongSelf.editorView) {
+          [strongSelf.window makeFirstResponder:[strongSelf.editorView content]];
+        }
+      } catch (...) {
+      }
+    } @catch (__unused NSException *ex) {
+    }
+  };
+
+  self.activePanel = panel;
+  if (self.window && self.window.isVisible) {
+    [panel beginSheetModalForWindow:self.window
+                  completionHandler:handleResult];
+  } else {
+    handleResult([panel runModal]);
+  }
+  return SCITE_OK;
+}
+
+- (scite_host::MessageBoxChoiceKind)presentMessageBox:(NSString *)message
+                                                style:(int)style {
+  const int buttonStyle = style & 0x0F;
+  const scite_host::MessageBoxChoiceKind failSafe =
+      (buttonStyle == 3)
+          ? scite_host::MessageBoxChoiceKind::cancel
+          : ((buttonStyle == 4) ? scite_host::MessageBoxChoiceKind::no
+                                : scite_host::MessageBoxChoiceKind::ok);
+  @try {
+    try {
+      NSAlert *alert = [[NSAlert alloc] init];
+      alert.messageText = @"SciTE++";
+      alert.informativeText = message ? message : @"";
+      if ((style & 0x30) == 0x30) {
+        alert.alertStyle = NSAlertStyleWarning;
+      } else {
+        alert.alertStyle = NSAlertStyleInformational;
+      }
+      if (buttonStyle == 3) { // mbsYesNoCancel
+        [alert addButtonWithTitle:@"Yes"];
+        [alert addButtonWithTitle:@"No"];
+        [alert addButtonWithTitle:@"Cancel"];
+        const NSModalResponse resp = [alert runModal];
+        if (resp == NSAlertFirstButtonReturn) {
+          return scite_host::MessageBoxChoiceKind::yes;
+        }
+        if (resp == NSAlertSecondButtonReturn) {
+          return scite_host::MessageBoxChoiceKind::no;
+        }
+        return scite_host::MessageBoxChoiceKind::cancel;
+      }
+      if (buttonStyle == 4) { // mbsYesNo
+        [alert addButtonWithTitle:@"Yes"];
+        [alert addButtonWithTitle:@"No"];
+        const NSModalResponse resp = [alert runModal];
+        return (resp == NSAlertFirstButtonReturn)
+                   ? scite_host::MessageBoxChoiceKind::yes
+                   : scite_host::MessageBoxChoiceKind::no;
+      }
+      [alert addButtonWithTitle:@"OK"];
+      [alert runModal];
+      return scite_host::MessageBoxChoiceKind::ok;
+    } catch (...) {
+      return failSafe;
+    }
+  } @catch (__unused NSException *ex) {
+    return failSafe;
+  }
 }
 
 @end
@@ -761,6 +922,46 @@ public:
         return [bridge_ presentSaveDialogForHost:impl];
       } @catch (__unused NSException *ex) {
         return SCITE_ERR_INTERNAL;
+      }
+    }
+  }
+
+  SciteStatus
+  save_path_dialog(SciTEBase *owner, const std::string &suggested_name,
+                   std::function<void(const char *path_utf8)> on_selected) override {
+    if (!bridge_ || !owner || !on_selected) {
+      return SCITE_ERR_INVALID_ARG;
+    }
+    @autoreleasepool {
+      @try {
+        NSString *name = [NSString stringWithUTF8String:suggested_name.c_str()];
+        return [bridge_ presentSavePathDialogWithName:name
+                                             callback:std::move(on_selected)];
+      } @catch (__unused NSException *ex) {
+        return SCITE_ERR_INTERNAL;
+      }
+    }
+  }
+
+  MessageBoxChoiceKind message_box(const std::string &message_utf8,
+                                   int style) override {
+    if (!bridge_) {
+      const int buttonStyle = style & 0x0F;
+      return (buttonStyle == 3)
+                 ? MessageBoxChoiceKind::cancel
+                 : ((buttonStyle == 4) ? MessageBoxChoiceKind::no
+                                       : MessageBoxChoiceKind::ok);
+    }
+    @autoreleasepool {
+      @try {
+        NSString *msg = [NSString stringWithUTF8String:message_utf8.c_str()];
+        return [bridge_ presentMessageBox:msg style:style];
+      } @catch (__unused NSException *ex) {
+        const int buttonStyle = style & 0x0F;
+        return (buttonStyle == 3)
+                   ? MessageBoxChoiceKind::cancel
+                   : ((buttonStyle == 4) ? MessageBoxChoiceKind::no
+                                         : MessageBoxChoiceKind::ok);
       }
     }
   }
