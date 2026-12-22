@@ -323,6 +323,6 @@ const char *scite_host_last_error(const SciteHost *host);
 - Set `scintillaView.clipsToBounds = YES;` explicitly (macOS 14+ SDK default is `NO`).
 - Flip Y coordinates when `![contentView isFlipped]` (`y_appkit = bounds.height - top - height`).
 - Recompute frames inside `NSViewFrameDidChangeNotification` wrapped in `[CATransaction begin]; [CATransaction setDisableActions:YES]; ... [CATransaction commit];`.
-- Bundle `scintilla/cocoa/res/*.png` cursor assets in `.app/Contents/Resources/` (or embed `Scintilla.framework`) to prevent `Wait cursor is invalid.` / `Reverse arrow cursor is invalid.` warnings (`ScintillaView.mm:1251,1260`).
+- Stage multi-rep `.tiff` cursor assets (`mac_cursor_busy.tiff`, `mac_cursor_flipped.tiff`, `info_bar_bg.tiff`) generated from `scintilla/cocoa/res/*.png` via `tiffutil -cathidpicheck` into `.app/Contents/Resources/` (`ScintillaView.mm:1246,1255` and `InfoBar.mm:85` load `.tiff`, not `.png`) to prevent `Wait cursor is invalid.` / `Reverse arrow cursor is invalid.` warnings.
 - Route Edit menu items via `muda::PredefinedMenuItem` (`nil`-targeted responder chain) so `Cmd+C/V/X/A/Z` work identically in `SCIContentView` and React `<input>` fields.
 - Remove `NSNotificationCenter` and `firstResponder` KVO observers before `removeFromSuperview` during `scite_host_detach()`.

@@ -29,11 +29,28 @@ jobs:
       - name: Run pure-C11 ABI header compile check
         run: ./tests/compat/test-abi-headers.sh
 
+      - name: Run platform isolation check
+        run: ./tests/compat/test-platform-isolation.sh
+
       - name: Configure and build headless SciTEHost
         run: cmake -S native -B build/headless -DCMAKE_BUILD_TYPE=Release -DSCITE_HOST_BACKEND=headless -DSCITE_BUILD_TESTS=ON && cmake --build build/headless --parallel
 
       - name: Run headless Compatibility Suite driver
         run: ctest --test-dir build/headless --output-on-failure -V
+
+      - name: Configure and build headless SciTEHost (ASan + UBSan)
+        run: |
+          cmake -S native -B build/headless-asan -DCMAKE_BUILD_TYPE=Debug -DSCITE_HOST_BACKEND=headless -DSCITE_BUILD_TESTS=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build/headless-asan --parallel
+
+      - name: Run headless Compatibility Suite driver (ASan + UBSan)
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build/headless-asan --output-on-failure -V
 
       - name: Configure and build macOS SciTEHost
         run: cmake -S native -B build/macos -DCMAKE_BUILD_TYPE=Release -DSCITE_HOST_BACKEND=macos -DSCITE_BUILD_TESTS=ON && cmake --build build/macos --parallel
@@ -61,6 +78,6 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Run Rust unit tests
+      - name: Run Rust clippy and unit tests
         working-directory: src-tauri
-        run: cargo test
+        run: cargo clippy --all-targets -- -D warnings && cargo test

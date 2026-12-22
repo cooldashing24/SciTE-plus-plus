@@ -6,7 +6,6 @@
 #import <Cocoa/Cocoa.h>
 
 #include <atomic>
-#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -121,7 +120,11 @@ intptr_t send_sci(SciteHost *host, ScitePane pane, uint32_t msg,
   intptr_t out = 0;
   SciteStatus st =
       scite_host_send_message(host, pane, msg, wparam, lparam, &out);
-  assert(st == SCITE_OK);
+  if (st != SCITE_OK) {
+    std::fprintf(stderr, "scite_host_send_message failed with status %d\n",
+                 static_cast<int>(st));
+    std::abort();
+  }
   return out;
 }
 
@@ -136,14 +139,24 @@ std::string get_sci_text(SciteHost *host, ScitePane pane) {
 
 void write_file(const fs::path &path, const std::string &content) {
   std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-  assert(ofs.is_open());
+  if (!ofs.is_open()) {
+    std::fprintf(stderr, "Failed to open file for write: %s\n",
+                 path.c_str());
+    std::abort();
+  }
   ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-  assert(ofs.good());
+  if (!ofs.good()) {
+    std::fprintf(stderr, "Failed to write file: %s\n", path.c_str());
+    std::abort();
+  }
 }
 
 std::string read_file(const fs::path &path) {
   std::ifstream ifs(path, std::ios::binary);
-  assert(ifs.is_open());
+  if (!ifs.is_open()) {
+    std::fprintf(stderr, "Failed to open file for read: %s\n", path.c_str());
+    std::abort();
+  }
   return std::string((std::istreambuf_iterator<char>(ifs)),
                      std::istreambuf_iterator<char>());
 }
