@@ -54,6 +54,9 @@ static void check_contract_types(void) {
   SciteStatus (*fn_set_rect)(SciteHost *, ScitePane, const SciteRect *, bool) = scite_host_set_pane_rect;
   SciteStatus (*fn_focus)(SciteHost *, ScitePane) = scite_host_focus_pane;
   SciteStatus (*fn_send)(SciteHost *, ScitePane, uint32_t, uintptr_t, intptr_t, intptr_t *) = scite_host_send_message;
+  SciteStatus (*fn_run_tool)(SciteHost *, int32_t) = scite_host_run_tool_index;
+  SciteStatus (*fn_stop_exec)(SciteHost *) = scite_host_stop_execute;
+  SciteStatus (*fn_compile_run)(SciteHost *) = scite_host_compile_and_run;
   SciteStatus (*fn_find)(SciteHost *, const SciteFindParams *, bool *) = scite_host_find_text;
   SciteStatus (*fn_replace)(SciteHost *, const SciteFindParams *, int32_t *) = scite_host_replace_text;
   SciteStatus (*fn_prop)(SciteHost *, const char *, char *, size_t, size_t *) = scite_host_get_property;
@@ -68,6 +71,9 @@ static void check_contract_types(void) {
   (void)fn_set_rect;
   (void)fn_focus;
   (void)fn_send;
+  (void)fn_run_tool;
+  (void)fn_stop_exec;
+  (void)fn_compile_run;
   (void)fn_find;
   (void)fn_replace;
   (void)fn_prop;

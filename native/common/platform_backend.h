@@ -2,6 +2,7 @@
 #define SCITE_COMMON_PLATFORM_BACKEND_H
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -56,6 +57,19 @@ public:
   /** Marshal a background Worker completion back to the main thread. */
   virtual void post_on_main_thread(int cmd, Worker *pWorker,
                                    SciTEBase *owner) = 0;
+
+  /** Marshal an arbitrary callback onto the main thread.
+   *  Implementations must swallow exceptions and guard against teardown. */
+  virtual void post_main_thread_task(std::function<void()> task) {
+    (void)task;
+  }
+
+  /** Drain queued main-thread tasks on backends without an OS event loop.
+   *  Returns true if at least one task was executed. */
+  virtual bool drain_main_thread_tasks(int timeout_ms = 0) {
+    (void)timeout_ms;
+    return false;
+  }
 
   /** Return true if the current thread is allowed to call C ABI functions. */
   virtual bool is_main_thread() const noexcept = 0;

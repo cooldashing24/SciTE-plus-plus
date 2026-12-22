@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -19,6 +20,7 @@
 
 #include "editor_api.h"
 #include "platform_backend.h"
+#include "posix_job_runner.h"
 
 #include "ScintillaTypes.h"
 #include "ScintillaMessages.h"
@@ -92,10 +94,15 @@ public:
   SciteStatus save_session(const char *path_utf8);
   SciteStatus load_session(const char *path_utf8);
   SciteStatus request_quit(bool *out_allow_quit);
+  SciteStatus run_tool_index(int32_t tool_index);
+  SciteStatus stop_execute();
+  SciteStatus compile_and_run();
+  void go_message(int dir) { GoMessage(dir); }
 
   void emit_tab_list_changed();
   void emit_active_buffer_changed();
   void emit_focus_changed(ScitePane pane) noexcept;
+  void emit_job_state_changed(bool running, const char *label) noexcept;
   void emit_error(SciteStatus code, const char *message) noexcept;
 
 protected:
@@ -135,6 +142,7 @@ protected:
   void ParamGrab() override;
   bool ParametersDialog(bool modal) override;
   void FindReplace(bool replace) override;
+  void Execute() override;
   void StopExecute() override;
   void SetFileProperties(PropSetFile &ps) override;
   void AboutDialog() override;
@@ -181,8 +189,22 @@ private:
   void apply_find_params(const SciteFindParams &params);
   SA::Position find_next_word_start(bool reverse_direction);
   void emit_chrome_visibility();
+  void ensure_output_errorlist_lexer();
+  void start_current_job();
+  void finish_job_execution(bool cancelled);
+  void handle_job_exit(uint64_t job_id, const JobExitInfo &info);
+  void post_task(std::function<void()> fn);
 
   std::unique_ptr<PlatformBackend> backend_;
+  std::shared_ptr<std::atomic<bool>> job_alive_;
+  std::unique_ptr<PosixJobRunner> job_runner_;
+  std::optional<Job> pending_after_success_;
+  size_t icmd_ = 0;
+  uint64_t active_job_id_ = 0;
+  std::string current_job_label_;
+  SA::Position original_output_end_ = -1;
+  std::string last_job_output_;
+  int last_job_flags_ = 0;
   SciteEventCallback on_event_ = nullptr;
   void *user_data_ = nullptr;
   std::string config_default_home_;

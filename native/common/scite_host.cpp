@@ -153,6 +153,7 @@ SciteStatus guarded_call(SciteHost *host, Fn &&fn) noexcept {
     return check;
   }
   try {
+    host->impl->backend().drain_main_thread_tasks(0);
     host->impl->set_last_error({});
     const SciteStatus st = fn(*host->impl);
     if (st != SCITE_OK) {
@@ -173,6 +174,8 @@ SciTEHostImpl::SciTEHostImpl(const SciteHostConfig &config,
                              Extension *ext)
     : SciTEBase(ext),
       backend_(std::move(backend)),
+      job_alive_(std::make_shared<std::atomic<bool>>(true)),
+      job_runner_(std::make_unique<PosixJobRunner>()),
       on_event_(config.on_event),
       user_data_(config.user_data),
       config_default_home_(config.default_home_utf8 ? config.default_home_utf8
@@ -182,6 +185,15 @@ SciTEHostImpl::SciTEHostImpl(const SciteHostConfig &config,
 }
 
 SciTEHostImpl::~SciTEHostImpl() {
+  if (job_alive_) {
+    job_alive_->store(false, std::memory_order_release);
+  }
+  ++active_job_id_;
+  pending_after_success_.reset();
+  if (job_runner_) {
+    job_runner_->stop();
+    job_runner_.reset();
+  }
   for (auto &buf : buffers.buffers) {
     buf.CancelLoad();
   }
@@ -239,6 +251,14 @@ void SciTEHostImpl::emit_error(SciteStatus code, const char *message) noexcept {
 void SciTEHostImpl::emit_focus_changed(ScitePane pane) noexcept {
   SciteEvent ev = make_event(SCITE_EV_FOCUS_CHANGED);
   ev.data.focused_pane = pane;
+  emit_event(ev);
+}
+
+void SciTEHostImpl::emit_job_state_changed(bool running,
+                                           const char *label) noexcept {
+  SciteEvent ev = make_event(SCITE_EV_JOB_STATE_CHANGED);
+  ev.data.job_state.running = running;
+  ev.data.job_state.command_label = label ? label : "";
   emit_event(ev);
 }
 
@@ -1203,7 +1223,317 @@ bool SciTEHostImpl::ParametersOpen() { return false; }
 void SciTEHostImpl::ParamGrab() {}
 bool SciTEHostImpl::ParametersDialog(bool) { return false; }
 void SciTEHostImpl::FindReplace(bool) {}
-void SciTEHostImpl::StopExecute() {}
+void SciTEHostImpl::post_task(std::function<void()> fn) {
+  if (!backend_ || !job_alive_) {
+    return;
+  }
+  std::shared_ptr<std::atomic<bool>> alive = job_alive_;
+  backend_->post_main_thread_task(
+      [alive, fn = std::move(fn)]() mutable {
+        if (!alive->load(std::memory_order_acquire)) {
+          return;
+        }
+        try {
+          fn();
+        } catch (...) {
+        }
+      });
+}
+
+void SciTEHostImpl::ensure_output_errorlist_lexer() {
+  if (!wOutput.CanCall()) {
+    return;
+  }
+  if (wOutput.LexerLanguage() != "errorlist") {
+    if (Scintilla::ILexer5 *lexer = Lexilla::MakeLexer("errorlist")) {
+      wOutput.SetILexer(lexer);
+      SetStyleFor(wOutput, "errorlist");
+    }
+  }
+}
+
+void SciTEHostImpl::finish_job_execution(bool cancelled) {
+  const std::string label = current_job_label_;
+  current_job_label_.clear();
+  if (cancelled) {
+    pending_after_success_.reset();
+    jobQueue.isBuilding = false;
+  }
+  jobQueue.ClearJobs();
+  jobQueue.SetExecuting(false);
+  icmd_ = 0;
+  CheckMenus();
+  emit_job_state_changed(false, label.c_str());
+}
+
+void SciTEHostImpl::handle_job_exit(uint64_t job_id, const JobExitInfo &info) {
+  if (job_id != active_job_id_) {
+    return;
+  }
+
+  std::string exit_msg = ">Exit code: ";
+  if (info.exited) {
+    exit_msg += StdStringFromInteger(info.exit_code);
+  } else if (info.signaled) {
+    exit_msg += StdStringFromInteger(128 + info.term_signal);
+    exit_msg += " Signal: ";
+    exit_msg += StdStringFromInteger(info.term_signal);
+  } else {
+    exit_msg += "-1";
+  }
+  if (jobQueue.TimeCommands()) {
+    exit_msg += "    Time: ";
+    exit_msg += StdStringFromDouble(info.duration_sec, 3);
+  }
+  exit_msg.push_back('\n');
+
+  const bool success =
+      !info.cancelled && !jobQueue.Cancelled() && info.exited && info.exit_code == 0;
+
+  if ((last_job_flags_ & jobRepSelYes) ||
+      ((last_job_flags_ & jobRepSelAuto) && success)) {
+    const SA::Position cp_min = wEditor.SelectionStart();
+    wEditor.ReplaceSel(last_job_output_.c_str());
+    wEditor.SetSel(cp_min, cp_min + static_cast<SA::Position>(last_job_output_.size()));
+  }
+  last_job_output_.clear();
+
+  OutputAppendString(exit_msg);
+  if (wOutput.CanCall()) {
+    wOutput.ColouriseAll();
+    if (scrollOutput == 1 && original_output_end_ >= 0) {
+      wOutput.GotoPos(original_output_end_);
+    }
+  }
+
+  if (!success) {
+    jobQueue.isBuilding = false;
+    jobQueue.isBuilt = false;
+    finish_job_execution(info.cancelled || jobQueue.Cancelled());
+    return;
+  }
+
+  if (jobQueue.isBuilding) {
+    jobQueue.isBuilt = true;
+    jobQueue.isBuilding = false;
+  }
+
+  ++icmd_;
+  if (icmd_ < jobQueue.commandCurrent && icmd_ < JobQueue::commandMax &&
+      !jobQueue.jobQueue[icmd_].command.empty()) {
+    start_current_job();
+    return;
+  }
+
+  if (pending_after_success_.has_value()) {
+    Job next = std::move(*pending_after_success_);
+    pending_after_success_.reset();
+    jobQueue.ClearJobs();
+    icmd_ = 0;
+    jobQueue.AddCommand(next.command, next.directory, next.jobType, next.input,
+                        next.flags);
+    Execute();
+    return;
+  }
+
+  finish_job_execution(false);
+}
+
+void SciTEHostImpl::start_current_job() {
+  if (icmd_ >= jobQueue.commandCurrent || icmd_ >= JobQueue::commandMax) {
+    finish_job_execution(false);
+    return;
+  }
+
+  const Job &job = jobQueue.jobQueue[icmd_];
+  last_job_output_.clear();
+  last_job_flags_ = job.flags;
+  current_job_label_ = job.command;
+
+  if (job.jobType == JobSubsystem::extension) {
+    if (extender) {
+      extender->OnExecute(job.command.c_str());
+    }
+    ++icmd_;
+    if (icmd_ < jobQueue.commandCurrent && icmd_ < JobQueue::commandMax) {
+      start_current_job();
+    } else if (pending_after_success_.has_value()) {
+      Job next = std::move(*pending_after_success_);
+      pending_after_success_.reset();
+      jobQueue.ClearJobs();
+      icmd_ = 0;
+      jobQueue.AddCommand(next.command, next.directory, next.jobType, next.input,
+                          next.flags);
+      Execute();
+    } else {
+      finish_job_execution(false);
+    }
+    return;
+  }
+
+  if (job.jobType == JobSubsystem::grep) {
+    finish_job_execution(false);
+    return;
+  }
+
+  ensure_output_errorlist_lexer();
+  if (scrollOutput && wOutput.CanCall()) {
+    wOutput.Send(SCI_GOTOPOS, wOutput.Send(SCI_GETTEXTLENGTH));
+  }
+  original_output_end_ = wOutput.CanCall() ? wOutput.Send(SCI_GETCURRENTPOS) : -1;
+
+  if (!(job.flags & jobQuiet)) {
+    std::string echo = ">";
+    echo += job.command;
+    echo.push_back('\n');
+    OutputAppendString(echo);
+  }
+
+  JobSpec spec{};
+  spec.command = job.command;
+  if (job.directory.IsSet()) {
+    spec.working_dir = job.directory.AsUTF8();
+  }
+  if (job.flags & jobHasInput) {
+    spec.stdin_data = job.input;
+  }
+  spec.merge_stderr = true;
+
+  const uint64_t job_id = ++active_job_id_;
+  const int flags = job.flags;
+  JobCallbacks callbacks{};
+  callbacks.on_output = [this, job_id, flags](std::string chunk) {
+    post_task([this, job_id, flags, chunk = std::move(chunk)]() mutable {
+      if (job_id != active_job_id_) {
+        return;
+      }
+      if (!(flags & jobQuiet)) {
+        OutputAppendString(chunk);
+        if (wOutput.CanCall()) {
+          wOutput.ColouriseAll();
+        }
+      }
+      last_job_output_ += chunk;
+    });
+  };
+  callbacks.on_exit = [this, job_id](const JobExitInfo &info) {
+    post_task([this, job_id, info]() { handle_job_exit(job_id, info); });
+  };
+
+  emit_job_state_changed(true, current_job_label_.c_str());
+
+  std::string spawn_err;
+  if (!job_runner_ || !job_runner_->start(spec, std::move(callbacks), &spawn_err)) {
+    std::string msg = ">Spawn failed: ";
+    msg += spawn_err;
+    msg.push_back('\n');
+    OutputAppendString(msg);
+    set_last_error(spawn_err);
+    jobQueue.isBuilding = false;
+    jobQueue.isBuilt = false;
+    finish_job_execution(true);
+  }
+}
+
+void SciTEHostImpl::Execute() {
+  if (buffers.SavingInBackground()) {
+    return;
+  }
+  SciTEBase::Execute();
+  if (!jobQueue.HasCommandToRun()) {
+    return;
+  }
+  icmd_ = 0;
+  start_current_job();
+}
+
+void SciTEHostImpl::StopExecute() {
+  const bool was_running =
+      jobQueue.IsExecuting() || (job_runner_ && job_runner_->is_running());
+  const std::string label = current_job_label_;
+  ++active_job_id_;
+  pending_after_success_.reset();
+  jobQueue.SetCancelFlag(true);
+  if (job_runner_) {
+    job_runner_->stop();
+  }
+  jobQueue.ClearJobs();
+  jobQueue.isBuilding = false;
+  jobQueue.SetExecuting(false);
+  current_job_label_.clear();
+  last_job_output_.clear();
+  icmd_ = 0;
+  CheckMenus();
+  if (was_running) {
+    OutputAppendString(">Stopped\n");
+    if (wOutput.CanCall()) {
+      wOutput.ColouriseAll();
+    }
+    emit_job_state_changed(false, label.c_str());
+  }
+}
+
+SciteStatus SciTEHostImpl::run_tool_index(int32_t tool_index) {
+  if (tool_index < 0 || tool_index >= toolMax) {
+    set_last_error("tool index out of range");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const std::string item_suffix = StdStringFromInteger(tool_index) + ".";
+  const std::string cmd(
+      props.GetWild(std::string("command.") + item_suffix, FileNameExt().AsUTF8()));
+  if (cmd.empty()) {
+    set_last_error("tool command is not configured for index " +
+                   std::to_string(tool_index));
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const JobMode job_mode(props, tool_index, FileNameExt().AsUTF8());
+  if (job_mode.jobType != JobSubsystem::immediate &&
+      (jobQueue.IsExecuting() || (job_runner_ && job_runner_->is_running()))) {
+    set_last_error("a command is already executing");
+    return SCITE_ERR_INTERNAL;
+  }
+  ToolsMenu(tool_index);
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::stop_execute() {
+  StopExecute();
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::compile_and_run() {
+  if (jobQueue.IsExecuting() || (job_runner_ && job_runner_->is_running())) {
+    set_last_error("a command is already executing");
+    return SCITE_ERR_INTERNAL;
+  }
+  const std::string ext = FileNameExt().AsUTF8();
+  const std::string compile_cmd(props.GetWild("command.compile.", ext));
+  const std::string go_cmd(props.GetWild("command.go.", ext));
+  if (compile_cmd.empty()) {
+    set_last_error("command.compile is not configured for current file");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  if (go_cmd.empty()) {
+    set_last_error("command.go is not configured for current file");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  if (SaveIfUnsureForBuilt() == SaveResult::cancelled) {
+    return SCITE_OK;
+  }
+  SelectionIntoProperties();
+  const JobSubsystem compile_sub = SubsystemType("command.compile.subsystem.");
+  const JobSubsystem go_sub = SubsystemType("command.go.subsystem.");
+  pending_after_success_ = Job(go_cmd, filePath.Directory(), go_sub, "", 0);
+  AddCommand(compile_cmd, "", compile_sub);
+  if (!jobQueue.HasCommandToRun()) {
+    pending_after_success_.reset();
+    set_last_error("failed to enqueue compile command");
+    return SCITE_ERR_INTERNAL;
+  }
+  jobQueue.isBuilding = true;
+  Execute();
+  return SCITE_OK;
+}
 
 void SciTEHostImpl::SetFileProperties(PropSetFile &) {}
 
@@ -1438,15 +1768,21 @@ SciteStatus scite_host_execute_command_id(SciteHost *host, int32_t idm_cmd_id) {
   });
 }
 
-SciteStatus scite_host_run_tool_index(SciteHost *host, int32_t) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_run_tool_index(SciteHost *host, int32_t tool_index) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.run_tool_index(tool_index);
   });
 }
 
 SciteStatus scite_host_stop_execute(SciteHost *host) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &impl) {
+    return impl.stop_execute();
+  });
+}
+
+SciteStatus scite_host_compile_and_run(SciteHost *host) {
+  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &impl) {
+    return impl.compile_and_run();
   });
 }
 
