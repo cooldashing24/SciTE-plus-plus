@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -11,6 +12,18 @@
 
 #include "GUI.h"
 #import "ScintillaView.h"
+
+namespace {
+
+int clamp_coord_to_int(CGFloat value) noexcept {
+  constexpr CGFloat kMaxCoord = 65536.0;
+  if (!std::isfinite(value)) {
+    return 0;
+  }
+  return static_cast<int>(std::clamp(value, -kMaxCoord, kMaxCoord));
+}
+
+} // namespace
 
 namespace GUI {
 
@@ -99,17 +112,17 @@ Rectangle Window::GetPosition() const noexcept {
                 ? (superview.bounds.size.height -
                    (frame.origin.y + frame.size.height))
                 : frame.origin.y;
-        return Rectangle(static_cast<int>(frame.origin.x),
-                         static_cast<int>(top),
-                         static_cast<int>(frame.origin.x + frame.size.width),
-                         static_cast<int>(top + frame.size.height));
+        return Rectangle(clamp_coord_to_int(frame.origin.x),
+                         clamp_coord_to_int(top),
+                         clamp_coord_to_int(frame.origin.x + frame.size.width),
+                         clamp_coord_to_int(top + frame.size.height));
       }
       if ([obj isKindOfClass:[NSWindow class]]) {
         const NSRect frame = [(NSWindow *)obj frame];
-        return Rectangle(static_cast<int>(frame.origin.x),
-                         static_cast<int>(frame.origin.y),
-                         static_cast<int>(frame.origin.x + frame.size.width),
-                         static_cast<int>(frame.origin.y + frame.size.height));
+        return Rectangle(clamp_coord_to_int(frame.origin.x),
+                         clamp_coord_to_int(frame.origin.y),
+                         clamp_coord_to_int(frame.origin.x + frame.size.width),
+                         clamp_coord_to_int(frame.origin.y + frame.size.height));
       }
     } @catch (__unused NSException *ex) {
     }
