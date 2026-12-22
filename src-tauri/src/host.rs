@@ -18,6 +18,8 @@ extern "C" {
     fn pthread_main_np() -> std::ffi::c_int;
 }
 
+const MAX_PROPERTY_VALUE_BYTES: usize = 1_048_576;
+
 pub fn is_main_thread() -> bool {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -314,6 +316,11 @@ impl HostManager {
             if needed == 0 {
                 return Ok(String::new());
             }
+            if needed > MAX_PROPERTY_VALUE_BYTES {
+                return Err(format!(
+                    "property value exceeds {MAX_PROPERTY_VALUE_BYTES}-byte limit ({needed} bytes)"
+                ));
+            }
             let mut buf = vec![0u8; needed];
             let status = ffi::scite_host_get_property(
                 raw,
@@ -331,33 +338,13 @@ impl HostManager {
     }
 
     pub fn toggle_output(&self, app: &AppHandle) -> Result<bool, String> {
-        let show = {
-            let mut snap = self
-                .snapshot
-                .lock()
-                .map_err(|_| "snapshot mutex poisoned".to_string())?;
-            snap.chrome.show_output = !snap.chrome.show_output;
-            snap.chrome.show_output
-        };
-        if let Some(reg) = app.try_state::<crate::menu::MenuRegistry>() {
-            reg.apply_checked(crate::menu::IDM_TOGGLEOUTPUT, show);
-        }
-        let chrome = self.snapshot().chrome;
-        let _ = app.emit("scite-chrome-visibility", &chrome);
-        if !show {
-            if let Err(err) = self.with_host(app, |raw| unsafe {
-                call_checked(raw, ffi::scite_host_focus_pane(raw, ScitePane::Editor as i32))
-            }) {
-                let _ = app.emit(
-                    "scite-error",
-                    crate::events::HostError {
-                        code: -1,
-                        message: err,
-                    },
-                );
-            }
-        }
-        Ok(show)
+        self.with_host(app, |raw| unsafe {
+            call_checked(
+                raw,
+                ffi::scite_host_execute_command_id(raw, crate::menu::IDM_TOGGLEOUTPUT),
+            )
+        })?;
+        Ok(self.snapshot().chrome.show_output)
     }
 
     /// Detach views (removing KVO/notification observers) and destroy `SciteHost`.

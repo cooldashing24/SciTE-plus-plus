@@ -1630,6 +1630,13 @@ void test_slice_9_posix_jobqueue(const char *scite_props_dir) {
   CHECK(fail_out.find("compile-fail") != std::string::npos);
   CHECK(fail_out.find(">Exit code: 7") != std::string::npos);
 
+  // Regression: after failed compile_and_run, running a succeeding tool must
+  // NOT trigger the stale pending Go command.
+  log.job_states.clear();
+  CHECK(scite_host_run_tool_index(host, 0) == SCITE_OK);
+  CHECK(wait_for_job_states(host, log, 2));
+  CHECK(!fs::exists(marker_fail));
+
   // 4. Stop kills child AND grandchild process group promptly with zero zombies
   log.job_states.clear();
   CHECK(scite_host_run_tool_index(host, 1) == SCITE_OK);

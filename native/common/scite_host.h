@@ -193,6 +193,7 @@ private:
   SA::Position find_next_word_start(bool reverse_direction);
   void emit_chrome_visibility();
   void ensure_output_errorlist_lexer();
+  void colourise_output_from(SA::Position prev_len);
   void start_current_job();
   void finish_job_execution(bool cancelled);
   void handle_job_exit(uint64_t job_id, const JobExitInfo &info);
@@ -207,6 +208,8 @@ private:
   std::string current_job_label_;
   SA::Position original_output_end_ = -1;
   std::string last_job_output_;
+  size_t job_output_pane_bytes_ = 0;
+  bool job_output_truncated_ = false;
   int last_job_flags_ = 0;
   SciteEventCallback on_event_ = nullptr;
   void *user_data_ = nullptr;
@@ -218,6 +221,8 @@ private:
   std::map<int, MenuItemState> menu_states_;
   bool capturing_save_failure_ = false;
   bool save_failed_ = false;
+  bool saving_synchronously_ = false;
+  bool last_output_visible_ = false;
   bool has_last_cursor_ = false;
   SciteCursorStatusPayload last_cursor_{};
   std::chrono::steady_clock::time_point last_cursor_emit_{};

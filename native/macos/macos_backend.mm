@@ -105,6 +105,8 @@ bool valid_rect(const SciteRect *rect) noexcept {
 - (SciteStatus)presentSaveDialogForHost:(scite_host::SciTEHostImpl *)impl;
 - (SciteStatus)presentSavePathDialogWithName:(NSString *)suggestedName
                                     callback:(std::function<void(const char *)>)callback;
+- (BOOL)presentSavePathDialogModalWithName:(NSString *)suggestedName
+                                   outPath:(std::string &)outPath;
 - (scite_host::MessageBoxChoiceKind)presentMessageBox:(NSString *)message
                                                 style:(int)style;
 - (void)applyLayout;
@@ -664,6 +666,54 @@ bool valid_rect(const SciteRect *rect) noexcept {
   return SCITE_OK;
 }
 
+- (BOOL)presentSavePathDialogModalWithName:(NSString *)suggestedName
+                                   outPath:(std::string &)outPath {
+  outPath.clear();
+  @try {
+    try {
+      if (!self.alive || !self.attached) {
+        return NO;
+      }
+      NSSavePanel *panel = [NSSavePanel savePanel];
+      panel.canCreateDirectories = YES;
+      if (suggestedName && suggestedName.length > 0) {
+        panel.nameFieldStringValue = suggestedName;
+      }
+      self.activePanel = panel;
+      NSModalResponse result = NSModalResponseCancel;
+      @try {
+        result = [panel runModal];
+      } @finally {
+        if (self.activePanel == panel) {
+          self.activePanel = nil;
+        }
+      }
+      if (!self.alive || !self.attached) {
+        return NO;
+      }
+      BOOL ok = NO;
+      if (result == NSModalResponseOK && panel.URL != nil &&
+          panel.URL.isFileURL) {
+        const char *utf8 = panel.URL.path.UTF8String;
+        if (utf8 && utf8[0] != '\0') {
+          outPath.assign(utf8);
+          ok = YES;
+        }
+      }
+      if (self.window && self.editorView) {
+        [self.window makeFirstResponder:[self.editorView content]];
+      }
+      return ok;
+    } catch (...) {
+      outPath.clear();
+      return NO;
+    }
+  } @catch (__unused NSException *ex) {
+    outPath.clear();
+    return NO;
+  }
+}
+
 - (scite_host::MessageBoxChoiceKind)presentMessageBox:(NSString *)message
                                                 style:(int)style {
   const int buttonStyle = style & 0x0F;
@@ -939,6 +989,30 @@ public:
                                              callback:std::move(on_selected)];
       } @catch (__unused NSException *ex) {
         return SCITE_ERR_INTERNAL;
+      }
+    }
+  }
+
+  bool save_path_dialog_modal(SciTEBase *owner,
+                              const std::string &suggested_name,
+                              std::string &out_path_utf8) override {
+    out_path_utf8.clear();
+    if (!bridge_ || !owner) {
+      return false;
+    }
+    @autoreleasepool {
+      @try {
+        try {
+          NSString *name = [NSString stringWithUTF8String:suggested_name.c_str()];
+          return [bridge_ presentSavePathDialogModalWithName:name
+                                                     outPath:out_path_utf8] == YES;
+        } catch (...) {
+          out_path_utf8.clear();
+          return false;
+        }
+      } @catch (__unused NSException *ex) {
+        out_path_utf8.clear();
+        return false;
       }
     }
   }

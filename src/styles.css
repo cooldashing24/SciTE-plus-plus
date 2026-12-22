@@ -157,6 +157,14 @@ body,
   box-shadow: var(--focus-ring);
 }
 
+.toolbar-select:disabled {
+  background: var(--chrome-bg-hover);
+  border-color: var(--chrome-border);
+  color: #8c959f;
+  cursor: default;
+  opacity: 0.75;
+}
+
 .path-form {
   display: flex;
   align-items: center;

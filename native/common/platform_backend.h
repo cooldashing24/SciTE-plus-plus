@@ -112,6 +112,17 @@ public:
     return SCITE_ERR_UNSUPPORTED;
   }
 
+  /** Optional synchronous modal save panel for close/quit/build save prompts.
+   *  Returns true with a non-empty file path only when the user confirms save. */
+  virtual bool save_path_dialog_modal(SciTEBase *owner,
+                                      const std::string &suggested_name,
+                                      std::string &out_path_utf8) {
+    (void)owner;
+    (void)suggested_name;
+    out_path_utf8.clear();
+    return false;
+  }
+
   /** Optional native alert dialog (style uses SciTEBase mbs* bitflags).
    *  Headless backends return MessageBoxChoiceKind::ok by default. */
   virtual MessageBoxChoiceKind message_box(const std::string &message_utf8,

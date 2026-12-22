@@ -266,8 +266,21 @@ pub fn run() {
             ..
         } => {
             let host = app_handle.state::<HostManager>();
-            if let Ok(false) = menu::confirm_can_quit(app_handle, &host) {
-                api.prevent_close();
+            match menu::confirm_can_quit(app_handle, &host) {
+                Ok(true) => {}
+                Ok(false) => {
+                    api.prevent_close();
+                }
+                Err(err) => {
+                    api.prevent_close();
+                    let _ = app_handle.emit(
+                        "scite-error",
+                        events::HostError {
+                            code: -1,
+                            message: err,
+                        },
+                    );
+                }
             }
         }
         RunEvent::WindowEvent {

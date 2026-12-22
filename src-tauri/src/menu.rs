@@ -178,6 +178,8 @@ impl TrackedItem {
 #[derive(Default)]
 struct MenuRegistryInner {
     items: HashMap<i32, TrackedItem>,
+    compile_and_run_item: Option<MenuItem<tauri::Wry>>,
+    job_running: bool,
     last_states: HashMap<i32, MenuState>,
     language_submenu: Option<Submenu<tauri::Wry>>,
     buffers_submenu: Option<Submenu<tauri::Wry>>,
@@ -211,6 +213,13 @@ impl MenuRegistry {
                 let _ = item.set_checked(state.checked);
                 let _ = item.set_enabled(state.enabled);
             }
+        }
+    }
+
+    fn register_compile_and_run(&self, item: &MenuItem<tauri::Wry>) {
+        if let Ok(mut g) = self.inner.lock() {
+            let _ = item.set_enabled(!g.job_running);
+            g.compile_and_run_item = Some(item.clone());
         }
     }
 
@@ -262,7 +271,8 @@ impl MenuRegistry {
     }
 
     pub fn set_stop_enabled(&self, running: bool) {
-        let item = if let Ok(mut g) = self.inner.lock() {
+        let (stop_item, compile_and_run_item) = if let Ok(mut g) = self.inner.lock() {
+            g.job_running = running;
             let entry = g
                 .last_states
                 .entry(IDM_STOPEXECUTE)
@@ -273,12 +283,18 @@ impl MenuRegistry {
                     removed: false,
                 });
             entry.enabled = running;
-            g.items.get(&IDM_STOPEXECUTE).cloned()
+            (
+                g.items.get(&IDM_STOPEXECUTE).cloned(),
+                g.compile_and_run_item.clone(),
+            )
         } else {
             return;
         };
-        if let Some(tracked) = item {
+        if let Some(tracked) = stop_item {
             tracked.set_enabled(running);
+        }
+        if let Some(item) = compile_and_run_item {
+            let _ = item.set_enabled(!running);
         }
     }
 
@@ -554,6 +570,7 @@ pub fn build_app_menu(app: &AppHandle, reg: &MenuRegistry) -> tauri::Result<Menu
     // Tools
     let compile_and_run_item =
         MenuItem::with_id(app, "compile_and_run", "Compile & Run", true, Some("CmdOrCtrl+R"))?;
+    reg.register_compile_and_run(&compile_and_run_item);
     let tools_menu = Submenu::with_items(
         app,
         "Tools",
@@ -670,8 +687,17 @@ pub fn load_languages(app: &AppHandle, host: &HostManager) -> Result<Vec<Languag
 
 pub fn populate_dynamic_menus(app: &AppHandle, host: &HostManager) {
     if let Some(reg) = app.try_state::<MenuRegistry>() {
-        if let Ok(langs) = load_languages(app, host) {
-            reg.rebuild_languages(app, &langs);
+        match load_languages(app, host) {
+            Ok(langs) => reg.rebuild_languages(app, &langs),
+            Err(err) => {
+                let _ = app.emit(
+                    "scite-error",
+                    HostError {
+                        code: -1,
+                        message: err,
+                    },
+                );
+            }
         }
         let snap = host.snapshot();
         reg.rebuild_buffers(app, &snap.tabs);

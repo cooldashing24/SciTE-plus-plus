@@ -427,6 +427,42 @@ void PosixJobRunner::reader_loop(
     auto reaped_while_cancelled_at = std::chrono::steady_clock::time_point{};
     bool has_reaped_cancelled_time = false;
 
+    auto try_reap_locked = [&]() noexcept {
+      if (child_reaped) {
+        return;
+      }
+      int status = 0;
+      pid_t wr = -1;
+      bool notify = false;
+      {
+        // Guard waitpid(WNOHANG) and reaped_=true with state_mutex_ so stop()
+        // can never kill(-pid, ...) after this thread reaps the child.
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (reaped_) {
+          child_reaped = true;
+          return;
+        }
+        do {
+          wr = ::waitpid(pid, &status, WNOHANG);
+        } while (wr < 0 && errno == EINTR);
+        if (wr == pid) {
+          decode_wait_status(status, info);
+          reaped_ = true;
+          pid_.store(-1, std::memory_order_release);
+          child_reaped = true;
+          notify = true;
+        } else if (wr < 0 && errno == ECHILD) {
+          reaped_ = true;
+          pid_.store(-1, std::memory_order_release);
+          child_reaped = true;
+          notify = true;
+        }
+      }
+      if (notify) {
+        done_cv_.notify_all();
+      }
+    };
+
     while (!pipe_eof || !child_reaped) {
       struct pollfd pfds[2]{};
       nfds_t nfds = 0;
@@ -451,8 +487,9 @@ void PosixJobRunner::reader_loop(
         if (prc < 0 && errno != EINTR) {
           pipe_eof = true;
         }
-        if (prc > 0 && in_idx >= 0 && (pfds[in_idx].revents & (POLLOUT | POLLHUP | POLLERR))) {
-          if (pfds[in_idx].revents & (POLLHUP | POLLERR)) {
+        if (prc > 0 && in_idx >= 0 &&
+            (pfds[in_idx].revents & (POLLOUT | POLLHUP | POLLERR | POLLNVAL))) {
+          if (pfds[in_idx].revents & (POLLHUP | POLLERR | POLLNVAL)) {
             in_fd.reset();
           } else {
             const size_t remaining = stdin_data.size() - stdin_offset;
@@ -468,31 +505,35 @@ void PosixJobRunner::reader_loop(
           }
         }
         if (prc > 0 && out_idx >= 0 &&
-            (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
-          for (;;) {
-            const ssize_t n = ::read(out_fd.get(), scratch, sizeof(scratch));
-            if (n > 0) {
-              if (!has_pending_since) {
-                has_pending_since = true;
-                pending_since = std::chrono::steady_clock::now();
-              }
-              pending.append(scratch, static_cast<size_t>(n));
-              if (pending.size() >= kCoalesceMaxBytes) {
-                safe_invoke_output(callbacks, pending);
-                has_pending_since = false;
-              }
-            } else if (n == 0) {
-              pipe_eof = true;
-              break;
-            } else {
-              if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+          if (pfds[out_idx].revents & POLLNVAL) {
+            pipe_eof = true;
+          } else {
+            for (;;) {
+              const ssize_t n = ::read(out_fd.get(), scratch, sizeof(scratch));
+              if (n > 0) {
+                if (!has_pending_since) {
+                  has_pending_since = true;
+                  pending_since = std::chrono::steady_clock::now();
+                }
+                pending.append(scratch, static_cast<size_t>(n));
+                if (pending.size() >= kCoalesceMaxBytes) {
+                  safe_invoke_output(callbacks, pending);
+                  has_pending_since = false;
+                }
+              } else if (n == 0) {
+                pipe_eof = true;
+                break;
+              } else {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                  break;
+                }
+                if (errno == EINTR) {
+                  continue;
+                }
+                pipe_eof = true;
                 break;
               }
-              if (errno == EINTR) {
-                continue;
-              }
-              pipe_eof = true;
-              break;
             }
           }
         }
@@ -507,21 +548,7 @@ void PosixJobRunner::reader_loop(
         }
       }
 
-      if (!child_reaped) {
-        int status = 0;
-        const int wait_flags = pipe_eof ? 0 : WNOHANG;
-        pid_t wr = -1;
-        do {
-          wr = ::waitpid(pid, &status, wait_flags);
-        } while (wr < 0 && errno == EINTR);
-
-        if (wr == pid) {
-          decode_wait_status(status, info);
-          child_reaped = true;
-        } else if (wr < 0 && errno == ECHILD) {
-          child_reaped = true;
-        }
-      }
+      try_reap_locked();
 
       // If cancelled and the direct child is already reaped, do not hang
       // indefinitely on an escaped setsid() descendant keeping stdout open.
@@ -539,7 +566,7 @@ void PosixJobRunner::reader_loop(
       }
 
       if (pipe_eof && !child_reaped) {
-        // Loop once more with waitpid(0) to reap immediately.
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
         continue;
       }
       if (nfds == 0 && !child_reaped) {
@@ -557,15 +584,41 @@ void PosixJobRunner::reader_loop(
   in_fd.reset();
   out_fd.reset();
 
-  // Safety net: guarantee child is reaped if we exited early.
-  if (!info.exited && !info.signaled && pid > 0) {
-    int status = 0;
-    pid_t wr = -1;
-    do {
-      wr = ::waitpid(pid, &status, 0);
-    } while (wr < 0 && errno == EINTR);
-    if (wr == pid) {
-      decode_wait_status(status, info);
+  // Safety net: guarantee child is reaped under state_mutex_ if we exited early.
+  if (pid > 0) {
+    bool is_reaped = false;
+    while (!is_reaped) {
+      bool notify = false;
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (reaped_) {
+          is_reaped = true;
+        } else {
+          int status = 0;
+          pid_t wr = -1;
+          do {
+            wr = ::waitpid(pid, &status, WNOHANG);
+          } while (wr < 0 && errno == EINTR);
+          if (wr == pid) {
+            decode_wait_status(status, info);
+            reaped_ = true;
+            pid_.store(-1, std::memory_order_release);
+            is_reaped = true;
+            notify = true;
+          } else if (wr < 0 && errno == ECHILD) {
+            reaped_ = true;
+            pid_.store(-1, std::memory_order_release);
+            is_reaped = true;
+            notify = true;
+          }
+        }
+      }
+      if (notify) {
+        done_cv_.notify_all();
+      }
+      if (!is_reaped) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
     }
   }
 

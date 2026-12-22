@@ -60,6 +60,9 @@ constexpr size_t kMaxLanguageNameLen = 64;
 constexpr int32_t kMinTabWidth = 1;
 constexpr int32_t kMaxTabWidth = 64;
 constexpr size_t kMaxParameterPairs = 256;
+constexpr size_t kMaxLastJobOutputBytes = 4 * 1024 * 1024;
+constexpr size_t kMaxJobOutputPaneBytes = 8 * 1024 * 1024;
+constexpr char kJobOutputTruncatedMsg[] = "\n>Output truncated after 8 MiB\n";
 
 bool is_allowed_language_name(std::string_view name) noexcept {
   if (name.empty() || name.size() > kMaxLanguageNameLen) {
@@ -324,11 +327,12 @@ void SciTEHostImpl::maybe_emit_cursor_status() noexcept {
 }
 
 void SciTEHostImpl::emit_chrome_visibility() {
+  last_output_visible_ = heightOutput > 0;
   SciteEvent ev = make_event(SCITE_EV_CHROME_VISIBILITY);
   ev.data.chrome_visibility.show_toolbar = tbVisible;
   ev.data.chrome_visibility.show_tabbar = tabVisible;
   ev.data.chrome_visibility.show_statusbar = sbVisible;
-  ev.data.chrome_visibility.show_output = heightOutput > 0;
+  ev.data.chrome_visibility.show_output = last_output_visible_;
   ev.data.chrome_visibility.output_split_vertical = splitVertical;
   emit_event(ev);
 }
@@ -431,6 +435,9 @@ bool SciTEHostImpl::initialise() {
   // still override propsPlatform).
   propsPlatform.Set("session.bookmarks", "1");
   propsPlatform.Set("session.folds", "1");
+  // Disable untrusted per-directory SciTE.properties by default (overridable
+  // in SciTEGlobal.properties / SciTEUser.properties); see EXC-005.
+  propsPlatform.Set("properties.local.enable", "0");
   ReadEnvironment();
   ReadGlobalPropFile();
   CreateBuffers();
@@ -643,6 +650,8 @@ SciteStatus SciTEHostImpl::save_as_path(const char *path_utf8) {
   }
   wEditor.SetSavePoint();
   ReadProperties();
+  CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return SCITE_OK;
@@ -714,7 +723,12 @@ SciteStatus SciTEHostImpl::close_buffer(int32_t index) {
     set_last_error("buffer index out of range");
     return SCITE_ERR_INVALID_ARG;
   }
-  CloseTab(index);
+  {
+    ScopedBoolFlag sync_save(saving_synchronously_);
+    CloseTab(index);
+  }
+  CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return SCITE_OK;
@@ -821,7 +835,16 @@ SciteStatus SciTEHostImpl::execute_command_id(int32_t idm_cmd_id) {
       return SCITE_OK;
     }
   }
-  MenuCommand(idm_cmd_id, 0);
+  const bool needs_sync_save =
+      idm_cmd_id == IDM_CLOSE || idm_cmd_id == IDM_CLOSEALL ||
+      idm_cmd_id == IDM_COMPILE || idm_cmd_id == IDM_BUILD ||
+      idm_cmd_id == IDM_CLEAN || idm_cmd_id == IDM_GO;
+  if (needs_sync_save) {
+    ScopedBoolFlag sync_save(saving_synchronously_);
+    MenuCommand(idm_cmd_id, 0);
+  } else {
+    MenuCommand(idm_cmd_id, 0);
+  }
   CheckMenus();
   sync_extra_menu_states();
   if (is_chrome_command(idm_cmd_id)) {
@@ -1265,7 +1288,25 @@ bool SciTEHostImpl::OpenDialog(const FilePath &, const GUI::gui_string &) {
 }
 
 bool SciTEHostImpl::SaveAsDialog() {
-  return backend_ && backend_->save_dialog(this) == SCITE_OK;
+  if (!backend_) {
+    return false;
+  }
+  if (!saving_synchronously_) {
+    return backend_->save_dialog(this) == SCITE_OK;
+  }
+  const std::string suggested =
+      filePath.IsUntitled() ? "Untitled" : filePath.Name().AsUTF8();
+  std::string selected_path;
+  if (!backend_->save_path_dialog_modal(this, suggested, selected_path) ||
+      selected_path.empty()) {
+    return false;
+  }
+  const SciteStatus st = save_as_path(selected_path.c_str());
+  if (st != SCITE_OK) {
+    emit_error(st, last_error());
+    return false;
+  }
+  return true;
 }
 void SciTEHostImpl::export_via_dialog(int32_t format, const char *ext) {
   if (!backend_) {
@@ -1396,13 +1437,34 @@ void SciTEHostImpl::ensure_output_errorlist_lexer() {
   }
 }
 
+void SciTEHostImpl::colourise_output_from(SA::Position prev_len) {
+  if (!wOutput.CanCall()) {
+    return;
+  }
+  const SA::Position new_len = wOutput.Length();
+  if (new_len <= 0) {
+    return;
+  }
+  SA::Position start = 0;
+  if (prev_len > 0) {
+    const SA::Line start_line =
+        wOutput.LineFromPosition(std::min(prev_len, new_len));
+    start = wOutput.LineStart(start_line);
+  }
+  if (new_len > start) {
+    wOutput.Colourise(start, new_len);
+  }
+}
+
 void SciTEHostImpl::finish_job_execution(bool cancelled) {
   const std::string label = current_job_label_;
   current_job_label_.clear();
+  pending_after_success_.reset();
   if (cancelled) {
-    pending_after_success_.reset();
     jobQueue.isBuilding = false;
   }
+  job_output_pane_bytes_ = 0;
+  job_output_truncated_ = false;
   jobQueue.ClearJobs();
   jobQueue.SetExecuting(false);
   icmd_ = 0;
@@ -1442,9 +1504,10 @@ void SciTEHostImpl::handle_job_exit(uint64_t job_id, const JobExitInfo &info) {
   }
   last_job_output_.clear();
 
+  const SA::Position prev_len = wOutput.CanCall() ? wOutput.Length() : 0;
   OutputAppendString(exit_msg);
   if (wOutput.CanCall()) {
-    wOutput.ColouriseAll();
+    colourise_output_from(prev_len);
     if (scrollOutput == 1 && original_output_end_ >= 0) {
       wOutput.GotoPos(original_output_end_);
     }
@@ -1488,9 +1551,16 @@ void SciTEHostImpl::start_current_job() {
     finish_job_execution(false);
     return;
   }
+  if (job_runner_ && job_runner_->is_running()) {
+    set_last_error("a command is already executing");
+    emit_error(SCITE_ERR_INVALID_ARG, last_error());
+    return;
+  }
 
   const Job &job = jobQueue.jobQueue[icmd_];
   last_job_output_.clear();
+  job_output_pane_bytes_ = 0;
+  job_output_truncated_ = false;
   last_job_flags_ = job.flags;
   current_job_label_ = job.command;
 
@@ -1545,19 +1615,38 @@ void SciTEHostImpl::start_current_job() {
 
   const uint64_t job_id = ++active_job_id_;
   const int flags = job.flags;
+  const bool capture_output =
+      (flags & (jobRepSelYes | jobRepSelAuto)) != 0;
   JobCallbacks callbacks{};
-  callbacks.on_output = [this, job_id, flags](std::string chunk) {
-    post_task([this, job_id, flags, chunk = std::move(chunk)]() mutable {
+  callbacks.on_output = [this, job_id, flags, capture_output](std::string chunk) {
+    post_task([this, job_id, flags, capture_output,
+               chunk = std::move(chunk)]() mutable {
       if (job_id != active_job_id_) {
         return;
       }
-      if (!(flags & jobQuiet)) {
-        OutputAppendString(chunk);
-        if (wOutput.CanCall()) {
-          wOutput.ColouriseAll();
+      if (!(flags & jobQuiet) && !job_output_truncated_) {
+        const size_t remaining =
+            job_output_pane_bytes_ < kMaxJobOutputPaneBytes
+                ? (kMaxJobOutputPaneBytes - job_output_pane_bytes_)
+                : 0;
+        const SA::Position prev_len = wOutput.CanCall() ? wOutput.Length() : 0;
+        if (chunk.size() <= remaining) {
+          OutputAppendString(chunk);
+          job_output_pane_bytes_ += chunk.size();
+        } else {
+          if (remaining > 0) {
+            OutputAppendString(std::string_view(chunk.data(), remaining));
+            job_output_pane_bytes_ += remaining;
+          }
+          OutputAppendString(kJobOutputTruncatedMsg);
+          job_output_truncated_ = true;
         }
+        colourise_output_from(prev_len);
       }
-      last_job_output_ += chunk;
+      if (capture_output && last_job_output_.size() < kMaxLastJobOutputBytes) {
+        const size_t room = kMaxLastJobOutputBytes - last_job_output_.size();
+        last_job_output_.append(chunk.data(), std::min(chunk.size(), room));
+      }
     });
   };
   callbacks.on_exit = [this, job_id](const JobExitInfo &info) {
@@ -1585,6 +1674,9 @@ void SciTEHostImpl::Execute() {
   }
   SciTEBase::Execute();
   if (!jobQueue.HasCommandToRun()) {
+    if (jobQueue.IsExecuting() && !(job_runner_ && job_runner_->is_running())) {
+      finish_job_execution(false);
+    }
     return;
   }
   icmd_ = 0;
@@ -1609,10 +1701,9 @@ void SciTEHostImpl::StopExecute() {
   icmd_ = 0;
   CheckMenus();
   if (was_running) {
+    const SA::Position prev_len = wOutput.CanCall() ? wOutput.Length() : 0;
     OutputAppendString(">Stopped\n");
-    if (wOutput.CanCall()) {
-      wOutput.ColouriseAll();
-    }
+    colourise_output_from(prev_len);
     emit_job_state_changed(false, label.c_str());
   }
 }
@@ -1630,9 +1721,12 @@ SciteStatus SciTEHostImpl::run_tool_index(int32_t tool_index) {
                    std::to_string(tool_index));
     return SCITE_ERR_INVALID_ARG;
   }
+  if (job_runner_ && job_runner_->is_running()) {
+    set_last_error("a command is already executing");
+    return SCITE_ERR_INVALID_ARG;
+  }
   const JobMode job_mode(props, tool_index, FileNameExt().AsUTF8());
-  if (job_mode.jobType != JobSubsystem::immediate &&
-      (jobQueue.IsExecuting() || (job_runner_ && job_runner_->is_running()))) {
+  if (job_mode.jobType != JobSubsystem::immediate && jobQueue.IsExecuting()) {
     set_last_error("a command is already executing");
     return SCITE_ERR_INTERNAL;
   }
@@ -1661,8 +1755,11 @@ SciteStatus SciTEHostImpl::compile_and_run() {
     set_last_error("command.go is not configured for current file");
     return SCITE_ERR_INVALID_ARG;
   }
-  if (SaveIfUnsureForBuilt() == SaveResult::cancelled) {
-    return SCITE_OK;
+  {
+    ScopedBoolFlag sync_save(saving_synchronously_);
+    if (SaveIfUnsureForBuilt() == SaveResult::cancelled) {
+      return SCITE_OK;
+    }
   }
   SelectionIntoProperties();
   const JobSubsystem compile_sub = SubsystemType("command.compile.subsystem.");
@@ -1695,8 +1792,20 @@ void SciTEHostImpl::ShowToolBar() { emit_chrome_visibility(); }
 void SciTEHostImpl::ShowTabBar() { emit_chrome_visibility(); }
 void SciTEHostImpl::ShowStatusBar() { emit_chrome_visibility(); }
 void SciTEHostImpl::ActivateWindow(const char *) {}
-void SciTEHostImpl::SizeContentWindows() {}
-void SciTEHostImpl::SizeSubWindows() {}
+void SciTEHostImpl::SizeContentWindows() {
+  const bool output_visible = heightOutput > 0;
+  if (output_visible != last_output_visible_) {
+    last_output_visible_ = output_visible;
+    emit_chrome_visibility();
+  }
+}
+void SciTEHostImpl::SizeSubWindows() {
+  const bool output_visible = heightOutput > 0;
+  if (output_visible != last_output_visible_) {
+    last_output_visible_ = output_visible;
+    emit_chrome_visibility();
+  }
+}
 
 void SciTEHostImpl::SetMenuItem(int, int, int, const GUI::gui_char *,
                                 const GUI::gui_char *) {}

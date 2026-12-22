@@ -45,6 +45,33 @@ const LEXER_TO_EXT_ALIAS: Record<string, string> = {
   errorlist: "err",
 };
 
+const LEXER_EXT_FAMILIES: Record<string, string[]> = {
+  null: ["txt", "text"],
+  cpp: [
+    "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx",
+    "cs", "java", "js", "mjs", "cjs", "jsx", "ts", "tsx",
+    "d", "idl", "rc", "vala", "as", "go", "flash",
+  ],
+  hypertext: ["html", "htm", "xhtml", "php", "asp", "aspx", "jsp"],
+  xml: ["xml", "svg", "xsd", "xslt", "plist", "xaml"],
+  bash: ["sh", "bash", "zsh", "ksh"],
+  props: ["properties", "props", "ini", "cfg", "conf"],
+  makefile: ["mak", "makefile", "mk"],
+  errorlist: ["err"],
+  python: ["py", "pyw", "pyi"],
+  rust: ["rs"],
+  ruby: ["rb", "rbw"],
+  perl: ["pl", "pm"],
+  lua: ["lua"],
+  sql: ["sql"],
+  yaml: ["yaml", "yml"],
+  json: ["json"],
+  markdown: ["md", "markdown"],
+  css: ["css", "scss", "less"],
+};
+
+const SAFE_LANGUAGE_VALUE_RE = /^[A-Za-z0-9._+-]{1,64}$/;
+
 function resolveSelectedLanguageExt(
   languages: LanguageEntry[],
   activeBuffer: ActiveBufferState | null
@@ -52,6 +79,12 @@ function resolveSelectedLanguageExt(
   if (!activeBuffer) {
     return "txt";
   }
+  const langLower = (activeBuffer.language || "").toLowerCase();
+  if (!langLower || langLower === "null") {
+    const plain = languages.find((l) => l.extension.toLowerCase() === "txt");
+    return plain ? plain.extension : "null";
+  }
+
   const path = activeBuffer.filePath;
   if (path) {
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -61,15 +94,19 @@ function resolveSelectedLanguageExt(
       const ext = base.slice(dot + 1).toLowerCase();
       const byExt = languages.find((l) => l.extension.toLowerCase() === ext);
       if (byExt) {
-        return byExt.extension;
+        const entryExt = byExt.extension.toLowerCase();
+        const family = LEXER_EXT_FAMILIES[langLower];
+        const matchesLexer =
+          entryExt === langLower ||
+          LEXER_TO_EXT_ALIAS[langLower] === entryExt ||
+          (family ? family.includes(entryExt) : false);
+        if (matchesLexer) {
+          return byExt.extension;
+        }
       }
     }
   }
-  const langLower = (activeBuffer.language || "").toLowerCase();
-  if (!langLower || langLower === "null") {
-    const plain = languages.find((l) => l.extension.toLowerCase() === "txt");
-    return plain ? plain.extension : "null";
-  }
+
   const exact = languages.find(
     (l) =>
       l.extension.toLowerCase() === langLower ||
@@ -227,7 +264,6 @@ export default function App() {
         }),
         listen<ActiveBufferState>("scite-active-buffer", (ev) => {
           setActiveBuffer(ev.payload);
-          setLastError("");
         }),
         listen<{ index: number; dirty: boolean }>("scite-dirty-changed", (ev) => {
           setActiveBuffer((prev) =>
@@ -465,11 +501,17 @@ export default function App() {
               !languages.some((lang) => lang.extension === languageValue) && (
                 <option value={languageValue}>{languageValue}</option>
               )}
-            {languages.map((lang) => (
-              <option key={lang.idmId} value={lang.extension || lang.label}>
-                {lang.label}
-              </option>
-            ))}
+            {languages.map((lang) => {
+              const optionValue = lang.extension || lang.label;
+              if (!SAFE_LANGUAGE_VALUE_RE.test(optionValue)) {
+                return null;
+              }
+              return (
+                <option key={lang.idmId} value={optionValue}>
+                  {lang.label}
+                </option>
+              );
+            })}
           </select>
 
           <button
