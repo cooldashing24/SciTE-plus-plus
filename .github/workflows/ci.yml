@@ -32,6 +32,12 @@ jobs:
       - name: Run platform isolation check
         run: ./tests/compat/test-platform-isolation.sh
 
+      - name: Run IPC positive allowlist sync check
+        run: ./tests/compat/test-ipc-allowlist.sh
+
+      - name: Run no unseeded rand() check
+        run: ./tests/compat/test-no-std-rand.sh
+
       - name: Configure and build headless SciTEHost
         run: cmake -S native -B build/headless -DCMAKE_BUILD_TYPE=Release -DSCITE_HOST_BACKEND=headless -DSCITE_BUILD_TESTS=ON && cmake --build build/headless --parallel
 

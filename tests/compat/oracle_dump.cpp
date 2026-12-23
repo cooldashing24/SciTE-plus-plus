@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "compat_test_utils.h"
 #include "editor_api.h"
 
 namespace fs = std::filesystem;
@@ -64,22 +65,10 @@ void must_ok(SciteStatus st, const char *what) {
   }
 }
 
-struct ScopedTempDir {
-  fs::path root;
-  explicit ScopedTempDir(const std::string &prefix) {
-    static uint64_t counter = 0;
-    root = fs::temp_directory_path() /
-           (prefix + "-" + std::to_string(static_cast<long>(::getpid())) +
-            "-" + std::to_string(++counter));
-    std::error_code ec;
-    fs::remove_all(root, ec);
-    fs::create_directories(root, ec);
-  }
-  ~ScopedTempDir() {
-    std::error_code ec;
-    fs::remove_all(root, ec);
-  }
-};
+using scite_compat::LanguageSpec;
+using scite_compat::Probe;
+using scite_compat::ScopedTempDir;
+using scite_compat::language_matrix;
 
 void write_file(const fs::path &path, const std::string &content) {
   fs::create_directories(path.parent_path());
@@ -222,164 +211,6 @@ void dump_properties(const char *scite_props_dir, const fs::path &out_dir,
   write_golden(out_dir, "properties.golden",
                "SciTE++ Compatibility Suite normalized properties golden", kv);
   scite_host_destroy(host);
-}
-
-struct Probe {
-  const char *role;
-  const char *needle;
-};
-
-struct LanguageSpec {
-  const char *id;
-  const char *filename;
-  const char *exc_tag;
-  bool requires_user_override;
-  std::vector<Probe> probes;
-};
-
-const std::vector<LanguageSpec> &language_matrix() {
-  static const std::vector<LanguageSpec> kMatrix = {
-      {"c",
-       "sample.c",
-       "",
-       false,
-       {{"comment_block", "/* block note */"},
-        {"comment_line", "// line note"},
-        {"keyword", "int "},
-        {"string", "\"hello\""},
-        {"number", "42"}}},
-      {"cpp",
-       "sample.cpp",
-       "",
-       false,
-       {{"comment", "// note"},
-        {"keyword", "int "},
-        {"string", "\"hi\""},
-        {"number", "42"}}},
-      {"python",
-       "sample.py",
-       "",
-       false,
-       {{"comment", "# note"},
-        {"keyword", "def "},
-        {"number", "42"},
-        {"string", "\"hi\""}}},
-      {"javascript",
-       "sample.js",
-       "",
-       false,
-       {{"comment", "// note"},
-        {"keyword", "function "},
-        {"string", "\"hi\""},
-        {"number", "42"}}},
-      {"typescript",
-       "sample.ts",
-       "",
-       false,
-       {{"comment", "// note"},
-        {"keyword", "function "},
-        {"string", "\"hi\""},
-        {"number", "42"}}},
-      {"rust",
-       "sample.rs",
-       "EXC-004",
-       true,
-       {{"comment", "// note"},
-        {"keyword", "fn "},
-        {"number", "42"},
-        {"string", "\"hi\""}}},
-      {"go",
-       "sample.go",
-       "",
-       false,
-       {{"comment", "// note"},
-        {"keyword", "func "},
-        {"string", "\"hi\""},
-        {"number", "42"}}},
-      {"java",
-       "sample.java",
-       "",
-       false,
-       {{"comment", "// note"},
-        {"keyword", "public "},
-        {"string", "\"hi\""},
-        {"number", "42"}}},
-      {"csharp",
-       "sample.cs",
-       "",
-       false,
-       {{"comment", "// note"},
-        {"keyword", "public "},
-        {"string", "\"hi\""},
-        {"number", "42"}}},
-      {"html",
-       "sample.html",
-       "",
-       false,
-       {{"comment", "<!-- note -->"},
-        {"tag", "html"},
-        {"attribute", "class"},
-        {"string", "\"lead\""},
-        {"number", "42"}}},
-      {"css",
-       "sample.css",
-       "",
-       false,
-       {{"comment", "/* note */"},
-        {"tag", "body"},
-        {"property", "content"},
-        {"string", "\"hi\""},
-        {"value", "42px"}}},
-      {"json",
-       "sample.json",
-       "",
-       false,
-       {{"property", "\"name\""},
-        {"string", "\"scite\""},
-        {"number", "42"},
-        {"keyword", "true"}}},
-      {"yaml",
-       "sample.yaml",
-       "",
-       false,
-       {{"comment", "# note"},
-        {"identifier", "service"},
-        {"text", "\"scite\""},
-        {"number", "42"},
-        {"keyword", "true"}}},
-      {"markdown",
-       "sample.md",
-       "",
-       false,
-       {{"heading", "# Title"},
-        {"strong", "**bold**"},
-        {"code", "`code`"},
-        {"ulist", "- item one"}}},
-      {"sql",
-       "sample.sql",
-       "",
-       false,
-       {{"comment", "-- note"},
-        {"keyword", "SELECT"},
-        {"string", "'hi'"},
-        {"number", "42"}}},
-      {"bash",
-       "sample.sh",
-       "",
-       false,
-       {{"comment", "# note"},
-        {"keyword", "if "},
-        {"string", "\"hi\""},
-        {"number", "42"}}},
-      {"plain",
-       "sample.txt",
-       "",
-       false,
-       {{"text", "plain line one"},
-        {"number_literal", "42"},
-        {"string_literal", "\"hi\""}}},
-  };
-  return kMatrix;
 }
 
 void dump_languages(const char *scite_props_dir, const fs::path &fixtures_dir,

@@ -34,6 +34,12 @@ echo "==> Pure-C11 ABI header check"
 echo "==> Platform isolation check (native/common/)"
 ./tests/compat/test-platform-isolation.sh
 
+echo "==> IPC positive allowlist sync check"
+./tests/compat/test-ipc-allowlist.sh
+
+echo "==> No unseeded rand() check (tests/compat/ & native/common/)"
+./tests/compat/test-no-std-rand.sh
+
 echo "==> Headless Release build & Compatibility Suite"
 cmake -S native -B build/headless -DCMAKE_BUILD_TYPE=Release -DSCITE_HOST_BACKEND=headless -DSCITE_BUILD_TESTS=ON
 cmake --build build/headless --parallel

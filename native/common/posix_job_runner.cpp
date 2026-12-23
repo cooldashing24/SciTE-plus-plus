@@ -1,4 +1,5 @@
 #include "posix_job_runner.h"
+#include "thread_utils.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -200,9 +201,7 @@ bool PosixJobRunner::start(const JobSpec &spec, JobCallbacks callbacks,
       stale_thread = std::move(reader_thread_);
     }
   }
-  if (stale_thread.joinable()) {
-    stale_thread.join();
-  }
+  safe_join(stale_thread);
 
   UniqueFd out_read;
   UniqueFd out_write;
@@ -397,12 +396,7 @@ void PosixJobRunner::stop(int grace_ms) noexcept {
     }
   }
 
-  if (thread_to_join.joinable()) {
-    try {
-      thread_to_join.join();
-    } catch (...) {
-    }
-  }
+  safe_join(thread_to_join);
 }
 
 void PosixJobRunner::reader_loop(

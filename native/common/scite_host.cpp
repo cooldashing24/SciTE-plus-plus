@@ -24,6 +24,7 @@
 #include "LuaExtension.h"
 
 #include "home_paths.h"
+#include "thread_utils.h"
 
 // Required upstream SciTE global (SciTEBase.h).
 const GUI::gui_char appName[] = GUI_TEXT("SciTE++");
@@ -355,12 +356,7 @@ struct FindInFilesWorker final : public Worker {
   }
 
   void join_if_needed() noexcept {
-    if (thread.joinable() && std::this_thread::get_id() != thread.get_id()) {
-      try {
-        thread.join();
-      } catch (...) {
-      }
-    }
+    safe_join(thread);
   }
 
   void post_cmd(int kind) noexcept {
