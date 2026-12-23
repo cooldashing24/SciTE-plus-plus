@@ -41,7 +41,7 @@ Unlike editors that simulate text editing in JavaScript/WebViews or re-implement
 - No runtime dependencies on Node.js, Python, or dev tools on end-user machines.
 - Explicit exclusions: no Electron, no Monaco/CodeMirror replacement, no hand-rolled syntax highlighting, no AI features in the core editor, no proprietary App Store resources.
 - Resolved architecture baseline: subclasses upstream SciTE 5.7.0 `SciTEBase` directly behind a narrow C ABI seam (`docs/adr/0003-scitebase-adapter-and-dual-scintilla.md`, `docs/architecture/c-abi-seam.md`) with versions pinned in `upstream-manifest.json` (Scintilla 5.7.0 / Lexilla 5.6.0 / SciTE 5.7.0 / Lua 5.3.4).
-- Resolved prototype baseline: Tauri 2 + native Cocoa `ScintillaView` embedding validated (`prototype/tauri-cocoa-scintilla`, `2e732cd`); production builds must bundle `scintilla/cocoa/res/*.png` cursor assets.
+- Resolved prototype baseline: Tauri 2 + native Cocoa `ScintillaView` embedding validated (`prototype/tauri-cocoa-scintilla`, `2e732cd`); production builds stage multi-rep `.tiff` cursor/info-bar assets derived from `scintilla/cocoa/res/*.png` inside `.app/Contents/Resources/`.
 
 ## Brand Commitments
 
@@ -52,7 +52,8 @@ Unlike editors that simulate text editing in JavaScript/WebViews or re-implement
 ## Evidence on Hand
 
 - Architecture blueprint and official reference pointers supplied by the project owner (Scintilla 5.7.0, Lexilla, SciTE, Tauri 2).
-- No source code, brand assets, screenshots, benchmarks, or test fixtures exist in the repo yet; do not fabricate benchmarks, testimonials, or compatibility claims.
+- Core macOS host, Tauri 2 shell, classic menus, POSIX `JobQueue`, persisted UI/window preferences, `DESIGN.md`, app icon, and headless/macOS smoke tests exist on `main`.
+- No large-file benchmarks, testimonials, or full v1.0 compatibility claims exist yet; do not fabricate them.
 
 ## Product Principles
 
