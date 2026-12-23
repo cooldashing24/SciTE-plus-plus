@@ -367,6 +367,7 @@ extern "C" {
         size_px: i32,
     ) -> i32;
     pub fn scite_host_get_ui_prefs(host: *mut SciteHost, out_prefs: *mut SciteUiPrefs) -> i32;
+    pub fn scite_host_adjust_zoom(host: *mut SciteHost, delta: i32) -> i32;
     pub fn scite_host_set_parameters(
         host: *mut SciteHost,
         pairs: *const SciteKeyValue,

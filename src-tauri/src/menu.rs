@@ -564,6 +564,10 @@ pub fn build_app_menu(app: &AppHandle, reg: &MenuRegistry) -> tauri::Result<Menu
             &check_item(app, reg, IDM_TOGGLEOUTPUT, "Output", false, Some("F8"))?,
             &check_item(app, reg, IDM_SPLITVERTICAL, "Vertical Split", false, None)?,
             &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "zoom_in", "Zoom In", true, Some("CmdOrCtrl+="))?,
+            &MenuItem::with_id(app, "zoom_out", "Zoom Out", true, Some("CmdOrCtrl+-"))?,
+            &MenuItem::with_id(app, "zoom_reset", "Reset Zoom", true, Some("CmdOrCtrl+0"))?,
+            &PredefinedMenuItem::separator(app)?,
             &plain_item(app, reg, IDM_FULLSCREEN, "Full Screen", true, None)?,
         ],
     )?;
@@ -745,6 +749,15 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         },
         "compile_and_run" => host.with_host(app, |raw| unsafe {
             call_checked(raw, ffi::scite_host_compile_and_run(raw))
+        }),
+        "zoom_in" => host.with_host(app, |raw| unsafe {
+            call_checked(raw, ffi::scite_host_adjust_zoom(raw, 1))
+        }),
+        "zoom_out" => host.with_host(app, |raw| unsafe {
+            call_checked(raw, ffi::scite_host_adjust_zoom(raw, -1))
+        }),
+        "zoom_reset" => host.with_host(app, |raw| unsafe {
+            call_checked(raw, ffi::scite_host_adjust_zoom(raw, 0))
         }),
         "409" => host.toggle_output(app).map(|_| ()),
         "961" => {

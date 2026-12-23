@@ -32,6 +32,8 @@ namespace {
 constexpr const char *kSavedPrefsFilename = "scitepp_state.properties";
 constexpr int32_t kMinOutputSizePx = 40;
 constexpr int32_t kMaxOutputSizePx = 65536;
+constexpr int32_t kMinZoomLevel = -10;
+constexpr int32_t kMaxZoomLevel = 20;
 
 bool is_allowed_pref_key(std::string_view key) {
   return key == "line.margin.visible" || key == "view.whitespace" ||
@@ -40,15 +42,27 @@ bool is_allowed_pref_key(std::string_view key) {
          key == "wrap" || key == "output.wrap" ||
          key == "split.vertical" || key == "output.initial.hide" ||
          key == "output.vertical.size" || key == "output.horizontal.size" ||
-         key == "tabsize" || key == "indent.size" || key == "use.tabs";
+         key == "tabsize" || key == "indent.size" || key == "use.tabs" ||
+         key == "magnification" || key == "output.magnification";
 }
 
-bool parse_strict_int(std::string_view s, int32_t &out) {
-  if (s.empty() || s.size() > 10) {
+bool parse_strict_int(std::string_view s, int32_t &out,
+                      bool allow_negative = false) {
+  if (s.empty() || s.size() > 11) {
     return false;
   }
+  size_t idx = 0;
+  bool neg = false;
+  if (allow_negative && s[0] == '-') {
+    neg = true;
+    idx = 1;
+    if (idx == s.size()) {
+      return false;
+    }
+  }
   int64_t val = 0;
-  for (char ch : s) {
+  for (; idx < s.size(); ++idx) {
+    const char ch = s[idx];
     if (ch < '0' || ch > '9') {
       return false;
     }
@@ -57,7 +71,7 @@ bool parse_strict_int(std::string_view s, int32_t &out) {
       return false;
     }
   }
-  out = static_cast<int32_t>(val);
+  out = static_cast<int32_t>(neg ? -val : val);
   return true;
 }
 
@@ -604,6 +618,27 @@ void SciTEHostImpl::Notify(SCNotification *notification) {
       notification->nmhdr.code == SCN_UPDATEUI &&
       (notification->updated & (SC_UPDATE_SELECTION | SC_UPDATE_CONTENT)) != 0) {
     maybe_emit_cursor_status();
+  }
+  if (notification && notification->nmhdr.code == SCN_ZOOM) {
+    if (notification->nmhdr.idFrom == IDM_SRCWIN && wEditor.CanCall()) {
+      const int32_t z =
+          std::clamp<int32_t>(wEditor.Zoom(), kMinZoomLevel, kMaxZoomLevel);
+      const std::string zs = std::to_string(z);
+      if (saved_prefs_["magnification"] != zs) {
+        saved_prefs_["magnification"] = zs;
+        propsUser.Set("magnification", zs);
+        save_persisted_prefs();
+      }
+    } else if (notification->nmhdr.idFrom == IDM_RUNWIN && wOutput.CanCall()) {
+      const int32_t z =
+          std::clamp<int32_t>(wOutput.Zoom(), kMinZoomLevel, kMaxZoomLevel);
+      const std::string zs = std::to_string(z);
+      if (saved_prefs_["output.magnification"] != zs) {
+        saved_prefs_["output.magnification"] = zs;
+        propsUser.Set("output.magnification", zs);
+        save_persisted_prefs();
+      }
+    }
   }
 }
 
@@ -1280,6 +1315,26 @@ SciteStatus SciTEHostImpl::get_ui_prefs(SciteUiPrefs *out_prefs) {
   return SCITE_OK;
 }
 
+SciteStatus SciTEHostImpl::adjust_zoom(int32_t delta) {
+  const bool target_output = wOutput.CanCall() && wOutput.Focus();
+  GUI::ScintillaWindow &pane = target_output ? wOutput : wEditor;
+  if (!pane.CanCall()) {
+    return SCITE_OK;
+  }
+  const int32_t next =
+      delta == 0
+          ? 0
+          : std::clamp<int32_t>(pane.Zoom() + (delta > 0 ? 1 : -1),
+                                kMinZoomLevel, kMaxZoomLevel);
+  pane.SetZoom(next);
+  const char *key = target_output ? "output.magnification" : "magnification";
+  const std::string zs = std::to_string(next);
+  saved_prefs_[key] = zs;
+  propsUser.Set(key, zs);
+  save_persisted_prefs();
+  return SCITE_OK;
+}
+
 void SciTEHostImpl::load_saved_prefs_into_props() {
   if (resolved_user_home_.empty()) {
     return;
@@ -1299,17 +1354,21 @@ void SciTEHostImpl::load_saved_prefs_into_props() {
   bool more = file_props.GetFirst(key, val);
   while (more) {
     if (key && val && is_allowed_pref_key(key)) {
+      const std::string_view key_sv(key);
+      const bool is_zoom_key =
+          key_sv == "magnification" || key_sv == "output.magnification";
       int32_t num = 0;
-      if (parse_strict_int(val, num)) {
+      if (parse_strict_int(val, num, is_zoom_key)) {
         bool valid = true;
-        if (std::string_view(key) == "tabsize" ||
-            std::string_view(key) == "indent.size") {
+        if (is_zoom_key) {
+          valid = (num >= kMinZoomLevel && num <= kMaxZoomLevel);
+        } else if (key_sv == "tabsize" || key_sv == "indent.size") {
           valid = (num >= kMinTabWidth && num <= kMaxTabWidth);
-        } else if (std::string_view(key) == "output.vertical.size" ||
-                   std::string_view(key) == "output.horizontal.size") {
+        } else if (key_sv == "output.vertical.size" ||
+                   key_sv == "output.horizontal.size") {
           valid = (num >= kMinOutputSizePx && num <= kMaxOutputSizePx);
-        } else if (std::string_view(key) == "margin.width" ||
-                   std::string_view(key) == "fold.margin.width") {
+        } else if (key_sv == "margin.width" ||
+                   key_sv == "fold.margin.width") {
           valid = (num >= 0 && num <= 200);
         } else {
           valid = (num == 0 || num == 1);
@@ -2044,11 +2103,19 @@ SciteStatus SciTEHostImpl::compile_and_run() {
   const std::string compile_cmd(props.GetWild("command.compile.", ext));
   const std::string go_cmd(props.GetWild("command.go.", ext));
   if (compile_cmd.empty()) {
-    set_last_error("command.compile is not configured for current file");
+    if (filePath.IsUntitled()) {
+      set_last_error("Save this file first (Cmd+S) before compiling or running.");
+    } else {
+      set_last_error("No compile command configured for this file type (check Options → Open User Properties).");
+    }
     return SCITE_ERR_INVALID_ARG;
   }
   if (go_cmd.empty()) {
-    set_last_error("command.go is not configured for current file");
+    if (filePath.IsUntitled()) {
+      set_last_error("Save this file first (Cmd+S) before running.");
+    } else {
+      set_last_error("No run command configured for this file type (check Options → Open User Properties).");
+    }
     return SCITE_ERR_INVALID_ARG;
   }
   {
@@ -2406,6 +2473,12 @@ SciteStatus scite_host_set_output_size(SciteHost *host, bool vertical_split,
 SciteStatus scite_host_get_ui_prefs(SciteHost *host, SciteUiPrefs *out_prefs) {
   return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
     return impl.get_ui_prefs(out_prefs);
+  });
+}
+
+SciteStatus scite_host_adjust_zoom(SciteHost *host, int32_t delta) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.adjust_zoom(delta);
   });
 }
 

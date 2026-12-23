@@ -147,6 +147,8 @@ SciteStatus scite_host_set_indentation(SciteHost *host, int32_t tab_width,
 SciteStatus scite_host_set_output_size(SciteHost *host, bool vertical_split,
                                        int32_t size_px);
 SciteStatus scite_host_get_ui_prefs(SciteHost *host, SciteUiPrefs *out_prefs);
+/* delta > 0 zooms in, delta < 0 zooms out, delta == 0 resets zoom to 0. */
+SciteStatus scite_host_adjust_zoom(SciteHost *host, int32_t delta);
 SciteStatus scite_host_set_parameters(SciteHost *host, const SciteKeyValue *pairs, size_t count);
 
 /* 6. Properties & localization pull (writes UTF-8 NUL-terminated; returns required size) */

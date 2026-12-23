@@ -284,10 +284,10 @@ export default function App() {
           useTabs: prefs.useTabs,
         });
         if (prefs.outputHeight >= 40) {
-          setOutputHeight(prefs.outputHeight);
+          setOutputHeight(clampOutputHeight(prefs.outputHeight, window.innerHeight));
         }
         if (prefs.outputWidth >= 40) {
-          setOutputWidth(prefs.outputWidth);
+          setOutputWidth(clampOutputWidth(prefs.outputWidth, window.innerWidth));
         }
       })
       .catch((err) => {
@@ -543,8 +543,9 @@ export default function App() {
   );
   const tabCount = tabs.items.length;
 
+  const friendlyError = lastError.replace(/^invalid argument:\s*/i, "");
   const statusMessage =
-    lastError ||
+    friendlyError ||
     (job.running
       ? `Running: ${job.commandLabel || "command"}`
       : statusText ||
@@ -755,6 +756,15 @@ export default function App() {
               onPointerMove={handleSplitterPointerMove}
               onPointerUp={handleSplitterPointerUp}
               onPointerCancel={handleSplitterPointerUp}
+              onDoubleClick={() => {
+                if (chrome.outputSplitVertical) {
+                  setOutputWidth(DEFAULT_OUTPUT_WIDTH);
+                  persistOutputSize(true, DEFAULT_OUTPUT_WIDTH, false);
+                } else {
+                  setOutputHeight(DEFAULT_OUTPUT_HEIGHT);
+                  persistOutputSize(false, DEFAULT_OUTPUT_HEIGHT, false);
+                }
+              }}
               onKeyDown={(e) => {
                 if (chrome.outputSplitVertical) {
                   if (e.key === "ArrowLeft") {

@@ -1733,6 +1733,9 @@ void test_slice_12_persisted_prefs_and_indentation(const char *scite_props_dir) 
     CHECK(scite_host_set_output_size(host, false, 240) == SCITE_OK);
     CHECK(scite_host_set_output_size(host, true, 380) == SCITE_OK);
     CHECK(scite_host_set_indentation(host, 2, 3, false) == SCITE_OK);
+    // Zoom out editor twice (-2) and zoom in output via property round-trip.
+    CHECK(scite_host_adjust_zoom(host, -1) == SCITE_OK);
+    CHECK(scite_host_adjust_zoom(host, -1) == SCITE_OK);
 
     SciteUiPrefs prefs{};
     CHECK(scite_host_get_ui_prefs(host, &prefs) == SCITE_OK);
@@ -1781,6 +1784,13 @@ void test_slice_12_persisted_prefs_and_indentation(const char *scite_props_dir) 
     CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetViewWS) != 0);
     CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetViewEOL) != 0);
     CHECK(send_get(host, SCITE_PANE_EDITOR, kSciGetIndentationGuides) == 0);
+    // Signed zoom level (-2) persisted across restart.
+    CHECK(send_get(host, SCITE_PANE_EDITOR, 2374 /* SCI_GETZOOM */) == -2);
+
+    // Friendly compile_and_run error on untitled buffer.
+    CHECK(scite_host_compile_and_run(host) == SCITE_ERR_INVALID_ARG);
+    CHECK(std::string(scite_host_last_error(host)).find("Save this file") !=
+          std::string::npos);
 
     scite_host_destroy(host);
   }

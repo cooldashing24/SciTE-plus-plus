@@ -3,6 +3,8 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 
@@ -27,26 +29,46 @@ struct PaneLayoutState {
   bool visible = true;
 };
 
-NSRect compute_pane_frame(NSRect bounds, const PaneLayoutState &state,
-                          bool is_flipped) {
+NSRect compute_pane_frame(NSRect host_frame, const PaneLayoutState &state,
+                          bool is_flipped, CGFloat top_chrome_inset) {
   const CGFloat w =
-      MAX(0.0, bounds.size.width - state.insets.left - state.insets.right);
+      MAX(0.0, host_frame.size.width - state.insets.left - state.insets.right);
+  // Clamp bottom-anchored output against the editor's top chrome inset (not
+  // the stale pre-resize output.insets.top) so shrinking never clips output
+  // unnecessarily and never lets output overlap the top toolbar.
+  const CGFloat effective_top =
+      state.bottom_anchored ? top_chrome_inset : state.insets.top;
+  const CGFloat max_h =
+      MAX(0.0, host_frame.size.height - effective_top - state.insets.bottom);
   const CGFloat h =
-      state.bottom_anchored
-          ? MAX(0.0, MIN(state.fixed_height,
-                         bounds.size.height - state.insets.bottom))
-          : MAX(0.0,
-                bounds.size.height - state.insets.top - state.insets.bottom);
-  const CGFloat x = state.insets.left;
+      state.bottom_anchored ? MAX(0.0, MIN(state.fixed_height, max_h)) : max_h;
+  const CGFloat x = host_frame.origin.x + state.insets.left;
   CGFloat y = 0.0;
   if (state.bottom_anchored) {
-    y = is_flipped ? (bounds.size.height - state.insets.bottom - h)
-                   : state.insets.bottom;
+    y = host_frame.origin.y +
+        (is_flipped ? (host_frame.size.height - state.insets.bottom - h)
+                    : state.insets.bottom);
   } else {
-    y = is_flipped ? state.insets.top
-                   : (bounds.size.height - state.insets.top - h);
+    y = host_frame.origin.y +
+        (is_flipped ? state.insets.top
+                    : (host_frame.size.height - state.insets.top - h));
   }
   return NSMakeRect(std::round(x), std::round(y), std::round(w), std::round(h));
+}
+
+void apply_overlay_scrollbar_style(ScintillaView *view) {
+  if (!view || !view.scrollView) {
+    return;
+  }
+  NSScrollView *sv = view.scrollView;
+  sv.scrollerStyle = NSScrollerStyleOverlay;
+  sv.autohidesScrollers = YES;
+  if (sv.verticalScroller) {
+    sv.verticalScroller.controlSize = NSControlSizeSmall;
+  }
+  if (sv.horizontalScroller) {
+    sv.horizontalScroller.controlSize = NSControlSizeSmall;
+  }
 }
 
 bool valid_rect(const SciteRect *rect) noexcept {
@@ -67,6 +89,111 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
 } // namespace
 
+@interface SciteOutputScintillaView : ScintillaView
+@property(nonatomic, assign) void *hostCtx;
+@property(nonatomic, assign) BOOL hostAlive;
+@end
+
+@implementation SciteOutputScintillaView
+
+- (void)performOutputCommand:(NSMenuItem *)sender {
+  @try {
+    try {
+      if (!self.hostAlive || !self.hostCtx || !sender) {
+        return;
+      }
+      auto *impl = static_cast<scite_host::SciTEHostImpl *>(self.hostCtx);
+      const int32_t cmd_id = static_cast<int32_t>(sender.tag);
+      if (cmd_id == IDM_COPY) {
+        [self message:SCI_COPY wParam:0 lParam:0];
+      } else if (cmd_id == IDM_SELECTALL) {
+        [self message:SCI_SELECTALL wParam:0 lParam:0];
+      } else {
+        const SciteStatus status = impl->execute_command_id(cmd_id);
+        if (status != SCITE_OK) {
+          impl->emit_error(status, impl->last_error());
+        }
+      }
+    } catch (...) {
+    }
+  } @catch (__unused NSException *ex) {
+  }
+}
+
+- (NSMenu *)menuForEvent:(__unused NSEvent *)theEvent {
+  @try {
+    try {
+      NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Output"];
+      const long sel_start = [self message:SCI_GETSELECTIONSTART wParam:0 lParam:0];
+      const long sel_end = [self message:SCI_GETSELECTIONEND wParam:0 lParam:0];
+      const bool has_sel = sel_end > sel_start;
+      const bool wrapped = [self message:SCI_GETWRAPMODE wParam:0 lParam:0] != 0;
+
+      NSMenuItem *copyItem = [[NSMenuItem alloc]
+          initWithTitle:@"Copy"
+                 action:(has_sel ? @selector(performOutputCommand:) : nil)
+          keyEquivalent:@""];
+      copyItem.target = self;
+      copyItem.tag = IDM_COPY;
+      copyItem.enabled = has_sel ? YES : NO;
+      [menu addItem:copyItem];
+
+      NSMenuItem *selectAllItem = [[NSMenuItem alloc]
+          initWithTitle:@"Select All"
+                 action:@selector(performOutputCommand:)
+          keyEquivalent:@""];
+      selectAllItem.target = self;
+      selectAllItem.tag = IDM_SELECTALL;
+      [menu addItem:selectAllItem];
+
+      [menu addItem:[NSMenuItem separatorItem]];
+
+      NSMenuItem *wrapItem = [[NSMenuItem alloc]
+          initWithTitle:@"Wrap Output"
+                 action:@selector(performOutputCommand:)
+          keyEquivalent:@""];
+      wrapItem.target = self;
+      wrapItem.tag = IDM_WRAPOUTPUT;
+      wrapItem.state = wrapped ? NSControlStateValueOn : NSControlStateValueOff;
+      [menu addItem:wrapItem];
+
+      NSMenuItem *clearItem = [[NSMenuItem alloc]
+          initWithTitle:@"Clear Output"
+                 action:@selector(performOutputCommand:)
+          keyEquivalent:@""];
+      clearItem.target = self;
+      clearItem.tag = IDM_CLEAROUTPUT;
+      [menu addItem:clearItem];
+
+      [menu addItem:[NSMenuItem separatorItem]];
+
+      NSMenuItem *nextMsgItem = [[NSMenuItem alloc]
+          initWithTitle:@"Next Message"
+                 action:@selector(performOutputCommand:)
+          keyEquivalent:@""];
+      nextMsgItem.target = self;
+      nextMsgItem.tag = IDM_NEXTMSG;
+      [menu addItem:nextMsgItem];
+
+      NSMenuItem *prevMsgItem = [[NSMenuItem alloc]
+          initWithTitle:@"Previous Message"
+                 action:@selector(performOutputCommand:)
+          keyEquivalent:@""];
+      prevMsgItem.target = self;
+      prevMsgItem.tag = IDM_PREVMSG;
+      [menu addItem:prevMsgItem];
+
+      return menu;
+    } catch (...) {
+      return nil;
+    }
+  } @catch (__unused NSException *ex) {
+    return nil;
+  }
+}
+
+@end
+
 @interface SciteMacHostBridge : NSObject <ScintillaNotificationProtocol> {
 @public
   PaneLayoutState _editorLayout;
@@ -75,8 +202,9 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
 @property(nonatomic, weak) NSWindow *window;
 @property(nonatomic, weak) NSView *contentView;
+@property(nonatomic, weak) NSView *webView;
 @property(nonatomic, strong) ScintillaView *editorView;
-@property(nonatomic, strong) ScintillaView *outputView;
+@property(nonatomic, strong) SciteOutputScintillaView *outputView;
 
 @property(nonatomic, assign) scite_host::NotifyFn notifyFn;
 @property(nonatomic, assign) void *notifyCtx;
@@ -141,7 +269,8 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
   const NSRect initialFrame = NSMakeRect(0.0, 0.0, 800.0, 600.0);
   ScintillaView *editor = [[ScintillaView alloc] initWithFrame:initialFrame];
-  ScintillaView *output = [[ScintillaView alloc] initWithFrame:initialFrame];
+  SciteOutputScintillaView *output =
+      [[SciteOutputScintillaView alloc] initWithFrame:initialFrame];
   if (!editor || !output) {
     return NO;
   }
@@ -149,9 +278,13 @@ bool valid_rect(const SciteRect *rect) noexcept {
   // macOS 14+ SDK defaults NSView.clipsToBounds to NO; set YES explicitly.
   editor.clipsToBounds = YES;
   output.clipsToBounds = YES;
+  apply_overlay_scrollbar_style(editor);
+  apply_overlay_scrollbar_style(output);
 
   editor.delegate = self;
   output.delegate = self;
+  output.hostCtx = ctx;
+  output.hostAlive = YES;
 
   // Match SciTEBase::Notify idFrom expectations (IDM_SRCWIN / IDM_RUNWIN).
   [editor message:SCI_SETIDENTIFIER wParam:IDM_SRCWIN lParam:0];
@@ -170,6 +303,8 @@ bool valid_rect(const SciteRect *rect) noexcept {
     self.editorView = nil;
   }
   if (self.outputView) {
+    self.outputView.hostAlive = NO;
+    self.outputView.hostCtx = nullptr;
     self.outputView.delegate = nil;
     self.outputView = nil;
   }
@@ -282,10 +417,19 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
   self.window = window;
   self.contentView = cv;
+  self.webView = (webView && webView.superview == cv) ? webView : nil;
 
-  // Enforce clipsToBounds = YES explicitly on attach as well.
+  // Enforce Classic SciTE light appearance so Dark Mode macOS doesn't draw
+  // solid dark legacy scrollbars against the white editor canvas.
+  if (@available(macOS 10.14, *)) {
+    window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+  }
+
+  // Enforce clipsToBounds = YES and slim overlay scrollbars on attach as well.
   self.editorView.clipsToBounds = YES;
   self.outputView.clipsToBounds = YES;
+  apply_overlay_scrollbar_style(self.editorView);
+  apply_overlay_scrollbar_style(self.outputView);
 
   if (webView && webView.superview == cv) {
     [cv addSubview:self.editorView positioned:NSWindowAbove relativeTo:webView];
@@ -331,6 +475,7 @@ bool valid_rect(const SciteRect *rect) noexcept {
 
   self.window = nil;
   self.contentView = nil;
+  self.webView = nil;
   self.editorFocused = NO;
   self.outputFocused = NO;
   self.hasEmittedFocus = NO;
@@ -342,7 +487,8 @@ bool valid_rect(const SciteRect *rect) noexcept {
 - (void)applyPaneView:(ScintillaView *)view
                layout:(const PaneLayoutState &)layout
                bounds:(NSRect)bounds
-            isFlipped:(BOOL)isFlipped {
+            isFlipped:(BOOL)isFlipped
+       topChromeInset:(CGFloat)topChromeInset {
   if (!view) {
     return;
   }
@@ -350,7 +496,8 @@ bool valid_rect(const SciteRect *rect) noexcept {
   if (!layout.has_rect) {
     return;
   }
-  const NSRect target = compute_pane_frame(bounds, layout, isFlipped);
+  const NSRect target =
+      compute_pane_frame(bounds, layout, isFlipped, topChromeInset);
   [view setFrame:target];
 }
 
@@ -359,19 +506,36 @@ bool valid_rect(const SciteRect *rect) noexcept {
   if (!cv) {
     return;
   }
-  const NSRect bounds = cv.bounds;
+  // Measure relative to NSWindow.contentLayoutRect converted into contentView
+  // coords: on macOS 26 Tahoe with fullSizeContentView/Tauri, both
+  // contentView.bounds and WKWebView.frame include the titlebar (e.g. +32pt),
+  // while CSS window.innerHeight matches contentLayoutRect (below titlebar).
+  NSWindow *win = self.window;
+  NSRect hostFrame = cv.bounds;
+  if (win) {
+    const NSRect layoutRect = [cv convertRect:win.contentLayoutRect fromView:nil];
+    if (layoutRect.size.width > 0.0 && layoutRect.size.height > 0.0) {
+      hostFrame = layoutRect;
+    }
+  }
   const BOOL isFlipped = [cv isFlipped];
+  const CGFloat topChromeInset =
+      _editorLayout.has_rect ? _editorLayout.insets.top : 0.0;
 
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   [self applyPaneView:self.editorView
                  layout:_editorLayout
-                 bounds:bounds
-              isFlipped:isFlipped];
+                 bounds:hostFrame
+              isFlipped:isFlipped
+         topChromeInset:topChromeInset];
   [self applyPaneView:self.outputView
                  layout:_outputLayout
-                 bounds:bounds
-              isFlipped:isFlipped];
+                 bounds:hostFrame
+              isFlipped:isFlipped
+         topChromeInset:topChromeInset];
+  apply_overlay_scrollbar_style(self.editorView);
+  apply_overlay_scrollbar_style(self.outputView);
   [CATransaction commit];
 }
 
@@ -408,11 +572,39 @@ bool valid_rect(const SciteRect *rect) noexcept {
   const double bottom = MAX(0.0, viewportH - (rect->y + rect->height));
   state->insets = NSEdgeInsetsMake(top, left, bottom, right);
   state->fixed_height = MAX(0.0, rect->height);
-  state->bottom_anchored = (pane == SCITE_PANE_OUTPUT);
   state->has_rect = true;
   state->visible = (visible == YES);
+  // Only bottom-anchor output when stacked below editor (Bottom mode),
+  // not when side-by-side (Right vertical split mode).
+  if (pane == SCITE_PANE_OUTPUT) {
+    state->bottom_anchored =
+        _editorLayout.has_rect ? (top > _editorLayout.insets.top + 1.0) : true;
+  } else {
+    state->bottom_anchored = false;
+    if (_outputLayout.has_rect) {
+      _outputLayout.bottom_anchored = (_outputLayout.insets.top > top + 1.0);
+    }
+  }
 
   [self applyLayout];
+  if (std::getenv("SCITE_DEBUG_LAYOUT") != nullptr) {
+    NSView *cv = self.contentView;
+    NSWindow *win = self.window;
+    NSRect lr = (cv && win) ? [cv convertRect:win.contentLayoutRect fromView:nil]
+                            : NSZeroRect;
+    NSRect ef = self.editorView ? self.editorView.frame : NSZeroRect;
+    NSRect of = self.outputView ? self.outputView.frame : NSZeroRect;
+    fprintf(stderr,
+            "[scite++ layout] pane=%d rect=(%.0f,%.0f,%.0f,%.0f) vp=(%.0f,%.0f) "
+            "bounds=(%.0f,%.0f) clr=(%.0f,%.0f,%.0f,%.0f) "
+            "ed=(%.0f,%.0f,%.0f,%.0f) out=(%.0f,%.0f,%.0f,%.0f)\n",
+            static_cast<int>(pane), rect->x, rect->y, rect->width, rect->height,
+            viewportW, viewportH, cv ? cv.bounds.size.width : 0.0,
+            cv ? cv.bounds.size.height : 0.0, lr.origin.x, lr.origin.y,
+            lr.size.width, lr.size.height, ef.origin.x, ef.origin.y,
+            ef.size.width, ef.size.height, of.origin.x, of.origin.y,
+            of.size.width, of.size.height);
+  }
   return SCITE_OK;
 }
 

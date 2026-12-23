@@ -99,6 +99,113 @@ impl From<ffi::SciteUiPrefs> for UiPrefs {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedWindowState {
+    pub width: f64,
+    pub height: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+fn window_state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    if let Some(env_user) = std::env::var_os("SciTE_USERHOME") {
+        let p = std::path::PathBuf::from(env_user);
+        if p.is_absolute() {
+            return Some(p.join("scitepp_window.json"));
+        }
+    }
+    let dir = app.path().app_data_dir().ok()?;
+    Some(dir.join("scitepp_window.json"))
+}
+
+pub fn save_window_state(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let (Ok(size), Ok(pos)) = (win.inner_size(), win.outer_position()) else {
+        return;
+    };
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+    let width = size.width as f64 / scale;
+    let height = size.height as f64 / scale;
+    if !(520.0..=7680.0).contains(&width) || !(360.0..=4320.0).contains(&height) {
+        return;
+    }
+    let state = SavedWindowState {
+        width: width.round(),
+        height: height.round(),
+        x: (pos.x as f64 / scale).round(),
+        y: (pos.y as f64 / scale).round(),
+    };
+    let Some(path) = window_state_path(app) else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let Ok(json) = serde_json::to_vec(&state) else {
+        return;
+    };
+    let tmp = parent.join("scitepp_window.json.tmp");
+    if std::fs::write(&tmp, json).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+pub fn restore_window_state(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some(path) = window_state_path(app) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    if bytes.len() > 4096 {
+        return;
+    }
+    let Ok(state) = serde_json::from_slice::<SavedWindowState>(&bytes) else {
+        return;
+    };
+    if !state.width.is_finite()
+        || !state.height.is_finite()
+        || !state.x.is_finite()
+        || !state.y.is_finite()
+        || !(520.0..=7680.0).contains(&state.width)
+        || !(360.0..=4320.0).contains(&state.height)
+    {
+        return;
+    }
+    let _ = win.set_size(tauri::LogicalSize::new(state.width, state.height));
+    // Only restore position when the saved origin intersects an active monitor.
+    if let Ok(monitors) = win.available_monitors() {
+        let on_screen = monitors.iter().any(|m| {
+            let s = m.scale_factor().max(0.5);
+            let mx = m.position().x as f64 / s;
+            let my = m.position().y as f64 / s;
+            let mw = m.size().width as f64 / s;
+            let mh = m.size().height as f64 / s;
+            state.x + state.width > mx + 60.0
+                && state.x < mx + mw - 60.0
+                && state.y >= my - 20.0
+                && state.y < my + mh - 60.0
+        });
+        if on_screen {
+            let _ = win.set_position(tauri::LogicalPosition::new(state.x, state.y));
+        }
+    }
+}
+
 pub fn open_tabsize_window(app: &AppHandle) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("tabsize") {
         let _ = existing.unminimize();

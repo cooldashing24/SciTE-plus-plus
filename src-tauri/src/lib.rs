@@ -237,6 +237,7 @@ pub fn run() {
 
             let window = app.get_webview_window("main").expect("main window missing");
             let app_handle = app.handle().clone();
+            crate::host::restore_window_state(&app_handle);
             let manager = host_manager.clone();
             let default_home = resolve_default_home_override(&app_handle);
 
@@ -311,7 +312,9 @@ pub fn run() {
         } => {
             let host = app_handle.state::<HostManager>();
             match menu::confirm_can_quit(app_handle, &host) {
-                Ok(true) => {}
+                Ok(true) => {
+                    crate::host::save_window_state(app_handle);
+                }
                 Ok(false) => {
                     api.prevent_close();
                 }
@@ -332,6 +335,7 @@ pub fn run() {
             ..
         }
         | RunEvent::Exit => {
+            crate::host::save_window_state(app_handle);
             app_handle.state::<HostManager>().detach_and_destroy(app_handle);
         }
         _ => {}
