@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -335,8 +336,10 @@ intptr_t fold_level_of_line(SciteHost *host, intptr_t line) {
 struct ScopedTempDir {
   fs::path root;
   explicit ScopedTempDir(const std::string &prefix) {
+    static std::atomic<uint64_t> counter{0};
     root = fs::temp_directory_path() /
-           (prefix + "-" + std::to_string(std::rand()));
+           (prefix + "-" + std::to_string(static_cast<long>(::getpid())) +
+            "-" + std::to_string(counter.fetch_add(1, std::memory_order_relaxed)));
     fs::remove_all(root);
     fs::create_directories(root);
   }

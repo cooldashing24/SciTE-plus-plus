@@ -53,14 +53,23 @@ while [ \$# -gt 0 ]; do
     --proto) [ "\${2:-}" = "=https" ] && has_proto=1; shift 2 ;;
     --proto-redir) [ "\${2:-}" = "=https" ] && has_redir=1; shift 2 ;;
     --tlsv1.2) has_tls=1; shift ;;
-    --) has_sep=1; url="\${2:-}"; shift 2 ;;
+    --)
+      has_sep=1
+      shift
+      if [ \$# -ne 1 ]; then
+        echo "fake curl: expected exactly one URL after -- (got \$# args; flags like -o must precede --)" >&2
+        exit 3
+      fi
+      url="\$1"
+      shift
+      ;;
     -o) out="\${2:-}"; shift 2 ;;
     -*) shift ;;
     *) url="\$1"; shift ;;
   esac
 done
-if [ "\$has_proto" -ne 1 ] || [ "\$has_redir" -ne 1 ] || [ "\$has_tls" -ne 1 ] || [ "\$has_sep" -ne 1 ]; then
-  echo "fake curl: missing required security flags" >&2
+if [ "\$has_proto" -ne 1 ] || [ "\$has_redir" -ne 1 ] || [ "\$has_tls" -ne 1 ] || [ "\$has_sep" -ne 1 ] || [ -z "\$out" ]; then
+  echo "fake curl: missing required security flags or output path" >&2
   exit 2
 fi
 case "\$url" in

@@ -94,7 +94,7 @@ while IFS="$TAB" read -r name archive url expected_sha; do
   else
     tmp_archive="$TMP_DIR/$archive.part"
     echo "downloading: $name ($archive)"
-    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -- "$url" -o "$tmp_archive"
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$tmp_archive" -- "$url"
     actual_sha=$(compute_sha256 "$tmp_archive")
     if [ "$actual_sha" != "$expected_sha" ]; then
       rm -f "$tmp_archive"
