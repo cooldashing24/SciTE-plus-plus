@@ -1,0 +1,21 @@
+# SciTE++ Compatibility Suite normalized properties golden
+buffers=100
+tabsize=8
+indent.size=8
+use.tabs=1
+fold=1
+indent.automatic=1
+file.size.large=100000000
+file.size.no.styles=10000000
+file.patterns.js.has_ts=1
+lexer.*.ts=
+imports.exclude.has_rust=1
+oracle.base=from-user
+oracle.override=user-value
+oracle.expanded=hello-from-user
+oracle.user_only=yes-user
+background.open.size=100000000
+background.save.size=100000000
+session.bookmarks=1
+session.folds=1
+properties.local.enable=0

@@ -120,6 +120,17 @@ pub struct SciteKeyValue {
 
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct SciteFindInFilesParams {
+    pub find_text: *const c_char,
+    pub directory: *const c_char,
+    pub file_filter: *const c_char,
+    pub match_case: bool,
+    pub whole_word: bool,
+    pub recurse_subdirs: bool,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub struct ScitePlatformWindow {
     pub kind: i32,
     pub handle: ScitePlatformHandle,
@@ -349,6 +360,10 @@ extern "C" {
         language_name: *const c_char,
     ) -> i32;
 
+    pub fn scite_host_find_in_files(
+        host: *mut SciteHost,
+        params: *const SciteFindInFilesParams,
+    ) -> i32;
     pub fn scite_host_goto_line(host: *mut SciteHost, line_1based: i64) -> i32;
     pub fn scite_host_set_tab_size(
         host: *mut SciteHost,
@@ -414,5 +429,12 @@ mod tests {
         assert_eq!((size_of::<SciteJobStatePayload>(), align_of::<SciteJobStatePayload>()), (16, 8));
         assert_eq!((size_of::<SciteErrorPayload>(), align_of::<SciteErrorPayload>()), (16, 8));
         assert_eq!((size_of::<SciteUiPrefs>(), align_of::<SciteUiPrefs>()), (20, 4));
+        assert_eq!(
+            (
+                size_of::<SciteFindInFilesParams>(),
+                align_of::<SciteFindInFilesParams>()
+            ),
+            (32, 8)
+        );
     }
 }

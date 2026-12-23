@@ -45,6 +45,7 @@ struct EventLog {
   bool job_running = false;
   ScitePane last_focused_pane = SCITE_PANE_NONE;
   std::string last_language;
+  std::string last_file_path;
   std::string last_error;
   bool last_dirty = false;
 };
@@ -62,6 +63,9 @@ void on_host_event(const SciteEvent *ev, void *user_data) {
     log->active_buffer_count++;
     log->last_language =
         ev->data.active_buffer.language ? ev->data.active_buffer.language : "";
+    log->last_file_path = ev->data.active_buffer.file_path
+                              ? ev->data.active_buffer.file_path
+                              : "";
     log->last_dirty = ev->data.active_buffer.dirty;
     break;
   case SCITE_EV_DIRTY_CHANGED:
@@ -485,6 +489,71 @@ int run_tests(const std::string &scite_props_dir) {
   CHECK(job_out.find("macos-gcd-line:7: error: boom") != std::string::npos);
   CHECK(job_out.find(">Exit code: 0") != std::string::npos);
 
+  // 7c. Run Find-in-Files on background Worker and verify GCD marshaling into
+  //     errorlist-styled wOutput + F4 navigation.
+  const fs::path grep_dir = temp_dir / "grep_tree";
+  fs::create_directories(grep_dir / "sub");
+  const fs::path grep_file = grep_dir / "sub" / "hit.cpp";
+  write_file(grep_file,
+             "int first = 1;\n"
+             "int macos_grep_needle = 2;\n");
+  const int fif_finished_before = log1.job_finished_count;
+  const std::string grep_dir_str = grep_dir.string();
+  SciteFindInFilesParams fif_params{"macos_grep_needle", grep_dir_str.c_str(),
+                                    "*.cpp", true, true, true};
+  CHECK(scite_host_find_in_files(host1, &fif_params) == SCITE_OK);
+  NSDate *fifDeadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+  while (log1.job_finished_count <= fif_finished_before &&
+         [fifDeadline timeIntervalSinceNow] > 0) {
+    [[NSRunLoop mainRunLoop]
+           runMode:NSDefaultRunLoopMode
+        beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+  CHECK(log1.job_finished_count > fif_finished_before);
+  CHECK(!log1.job_running);
+  const std::string fif_out = get_sci_text(host1, SCITE_PANE_OUTPUT);
+  CHECK(fif_out.find("hit.cpp:2:int macos_grep_needle = 2;") != std::string::npos);
+  CHECK(fif_out.find("Found 1 match") != std::string::npos);
+
+  const intptr_t out_lex_len =
+      send_sci(host1, SCITE_PANE_OUTPUT, SCI_GETLEXERLANGUAGE, 0, 0);
+  std::string out_lexer(static_cast<size_t>(out_lex_len) + 1, '\0');
+  send_sci(host1, SCITE_PANE_OUTPUT, SCI_GETLEXERLANGUAGE, 0,
+           reinterpret_cast<intptr_t>(out_lexer.data()));
+  out_lexer.resize(std::strlen(out_lexer.c_str()));
+  CHECK(out_lexer == "errorlist");
+
+  constexpr int32_t kIdmNextMsg = 306;
+  CHECK(scite_host_execute_command_id(host1, kIdmNextMsg) == SCITE_OK);
+  CHECK(fs::path(log1.last_file_path).filename() == "hit.cpp");
+  const intptr_t jumped_pos =
+      send_sci(host1, SCITE_PANE_EDITOR, SCI_GETCURRENTPOS);
+  const intptr_t jumped_line =
+      send_sci(host1, SCITE_PANE_EDITOR, SCI_LINEFROMPOSITION,
+               static_cast<uintptr_t>(jumped_pos));
+  CHECK(jumped_line == 1);
+
+  // Verify cooperative stop_execute on Find-in-Files works before teardown.
+  const fs::path big_grep_dir = temp_dir / "big_grep";
+  const std::string big_line(1024, 'a');
+  std::string big_payload;
+  for (int l = 0; l < 40; ++l) {
+    big_payload.append(big_line);
+    big_payload.push_back('\n');
+  }
+  big_payload.append("teardown_needle\n");
+  for (int i = 0; i < 80; ++i) {
+    fs::create_directories(big_grep_dir / ("d" + std::to_string(i / 10)));
+    write_file(big_grep_dir / ("d" + std::to_string(i / 10)) /
+                   ("f" + std::to_string(i) + ".txt"),
+               big_payload);
+  }
+  const std::string big_grep_str = big_grep_dir.string();
+  SciteFindInFilesParams big_params{"teardown_needle", big_grep_str.c_str(),
+                                    "*.txt", false, false, true};
+  CHECK(scite_host_find_in_files(host1, &big_params) == SCITE_OK);
+  CHECK(scite_host_stop_execute(host1) == SCITE_OK);
+
   // 8. Detach / reattach / resize after detach (must not crash or notify!)
   CHECK(scite_host_detach(host1) == SCITE_OK);
   CHECK(collect_scintilla_views(content1).empty());
@@ -533,11 +602,16 @@ int run_tests(const std::string &scite_props_dir) {
   // Reattach back to win1 briefly to verify teardown while attached
   CHECK(scite_host_attach(host1, &pw1) == SCITE_OK);
 
-  // Destroy host2 while attached (must detach observers cleanly before teardown)
+  // Destroy host2 while attached AND while a Find-in-Files worker is active
+  // (must cancel+join worker and detach observers cleanly before teardown).
+  CHECK(scite_host_find_in_files(host2, &big_params) == SCITE_OK);
   scite_host_destroy(host2);
   host2 = nullptr;
   CHECK(collect_scintilla_views(content2).empty());
   [win2 setContentSize:NSMakeSize(700.0, 500.0)];
+  [[NSRunLoop mainRunLoop]
+         runMode:NSDefaultRunLoopMode
+      beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
 
   // Destroy host1 mid-job and pump the main run loop to confirm zero UAF on
   // any in-flight GCD callback after destruction.

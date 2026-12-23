@@ -1,0 +1,15 @@
+# SciTE++ Compatibility Suite normalized find/replace golden
+find.ci=0-5
+find.cs=30-35
+find.whole_word=14-17
+find.word_start_1=14-17
+find.word_start_2=18-21
+find.regex=36-43
+find.tab_escape=44-47
+find.absent=none
+replace.whole_word.count=3
+replace.whole_word.text=dog scatter dog dog
+replace.regex.count=3
+replace.regex.text=1:a 22:b 333:c
+replace.in_selection.count=2
+replace.in_selection.text=foo [BAR BAR] foo

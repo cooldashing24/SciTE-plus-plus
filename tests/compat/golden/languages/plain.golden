@@ -1,0 +1,12 @@
+# SciTE++ Compatibility Suite normalized language golden (plain)
+id=plain
+file=sample.txt
+lexer=null
+exception=
+probe.text=0
+probe.number_literal=0
+probe.string_literal=0
+fold.0=0:-
+runs.0=0-14:0
+fold.1=0:-
+runs.1=0-22:0

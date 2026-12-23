@@ -294,6 +294,78 @@ if(SCITE_BUILD_TESTS AND SCITE_HOST_BACKEND STREQUAL "headless")
     NAME jobqueue_error_jump
     COMMAND scite_jobqueue_error_jump "${SCITE_DIR}/src"
   )
+
+  add_executable(scite_lua_extension_test
+    "${SCITE_REPO_ROOT}/tests/compat/lua_extension_test.cpp"
+  )
+  target_include_directories(scite_lua_extension_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/common"
+  )
+  target_compile_options(scite_lua_extension_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  target_link_libraries(scite_lua_extension_test PRIVATE scite_host)
+
+  add_test(
+    NAME lua_extension_test
+    COMMAND scite_lua_extension_test "${SCITE_DIR}/src"
+  )
+
+  add_executable(scite_lang_matrix_test
+    "${SCITE_REPO_ROOT}/tests/compat/lang_matrix_test.cpp"
+  )
+  target_include_directories(scite_lang_matrix_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/common"
+  )
+  target_compile_options(scite_lang_matrix_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  target_link_libraries(scite_lang_matrix_test PRIVATE scite_host)
+
+  add_test(
+    NAME lang_matrix_gate
+    COMMAND scite_lang_matrix_test "${SCITE_DIR}/src" "${SCITE_REPO_ROOT}"
+  )
+
+  add_executable(scite_find_in_files_test
+    "${SCITE_REPO_ROOT}/tests/compat/find_in_files_test.cpp"
+  )
+  target_include_directories(scite_find_in_files_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/common"
+  )
+  target_compile_options(scite_find_in_files_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  target_link_libraries(scite_find_in_files_test PRIVATE scite_host)
+
+  add_test(
+    NAME find_in_files_test
+    COMMAND scite_find_in_files_test "${SCITE_DIR}/src"
+  )
+
+  add_executable(scite_oracle_dump
+    "${SCITE_REPO_ROOT}/tests/compat/oracle_dump.cpp"
+  )
+  target_include_directories(scite_oracle_dump PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/common"
+  )
+  target_compile_options(scite_oracle_dump PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  target_link_libraries(scite_oracle_dump PRIVATE scite_host)
+
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_FOUND)
+    add_test(
+      NAME oracle_compare_selftest
+      COMMAND "${Python3_EXECUTABLE}"
+              "${SCITE_REPO_ROOT}/tests/compat/oracle/compare_oracle.py"
+              --self-test
+              --exceptions-doc "${SCITE_REPO_ROOT}/docs/compatibility/exceptions.md"
+    )
+    add_test(
+      NAME oracle_golden_parity
+      COMMAND "${CMAKE_COMMAND}"
+              "-DORACLE_DUMP=$<TARGET_FILE:scite_oracle_dump>"
+              "-DSCITE_PROPS_DIR=${SCITE_DIR}/src"
+              "-DREPO_ROOT=${SCITE_REPO_ROOT}"
+              "-DPYTHON_EXE=${Python3_EXECUTABLE}"
+              "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/oracle_actual"
+              -P "${SCITE_REPO_ROOT}/tests/compat/oracle/run_local_parity.cmake"
+    )
+  endif()
 endif()
 
 # ---------------------------------------------------------------------------
