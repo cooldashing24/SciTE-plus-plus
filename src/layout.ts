@@ -23,9 +23,10 @@ export const SPLITTER_WIDTH = 5;
 export const MIN_EDITOR_HEIGHT = 120;
 export const MIN_OUTPUT_HEIGHT = 80;
 export const DEFAULT_OUTPUT_HEIGHT = 180;
-export const MIN_EDITOR_WIDTH = 180;
+export const MIN_EDITOR_WIDTH = 280;
 export const MIN_OUTPUT_WIDTH = 160;
 export const DEFAULT_OUTPUT_WIDTH = 320;
+export const MAX_OUTPUT_WIDTH_RATIO = 0.65;
 
 export function clampOutputHeight(
   desired: number,
@@ -48,7 +49,9 @@ export function clampOutputWidth(
   splitterW = SPLITTER_WIDTH
 ): number {
   const usable = Math.max(0, viewportW - splitterW);
-  const maxOutput = Math.max(0, usable - MIN_EDITOR_WIDTH);
+  const byEditorMin = Math.max(0, usable - MIN_EDITOR_WIDTH);
+  const byRatio = Math.round(viewportW * MAX_OUTPUT_WIDTH_RATIO);
+  const maxOutput = Math.max(0, Math.min(byEditorMin, byRatio));
   if (maxOutput < MIN_OUTPUT_WIDTH) {
     return Math.round(maxOutput);
   }

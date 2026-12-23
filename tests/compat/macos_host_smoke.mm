@@ -292,9 +292,16 @@ int run_tests(const std::string &scite_props_dir) {
   // macOS 14+ SDK defaults clipsToBounds to NO; must be YES explicitly.
   for (ScintillaView *sv : views1) {
     CHECK(sv.clipsToBounds == YES);
+    CHECK(sv.scrollView.scrollerStyle == NSScrollerStyleOverlay);
+    CHECK(sv.scrollView.autohidesScrollers == YES);
   }
   for (ScintillaView *sv : views2) {
     CHECK(sv.clipsToBounds == YES);
+    CHECK(sv.scrollView.scrollerStyle == NSScrollerStyleOverlay);
+    CHECK(sv.scrollView.autohidesScrollers == YES);
+  }
+  if (@available(macOS 10.14, *)) {
+    CHECK([win1.appearance.name isEqualToString:NSAppearanceNameAqua]);
   }
 
   // 5. Y-flip geometry math & live resize via NSViewFrameDidChangeNotification
@@ -338,7 +345,35 @@ int run_tests(const std::string &scite_props_dir) {
   CHECK(outputView1.isHidden);
   CHECK(scite_host_set_pane_rect(host1, SCITE_PANE_OUTPUT, &output_rect,
                                  true) == SCITE_OK);
+
+  // Vertical (Right) split geometry: BOTH panes must stay strictly below the
+  // top toolbar inset (38) and above the bottom status bar inset (24).
+  const double v_top = 38.0;
+  const double v_bot = 24.0;
+  const double v_h = ch - v_top - v_bot;
+  const double v_out_w = 320.0;
+  const double v_ed_w = cw - 5.0 - v_out_w;
+  SciteRect v_editor{0.0, v_top, v_ed_w, v_h, cw, ch};
+  SciteRect v_output{v_ed_w + 5.0, v_top, v_out_w, v_h, cw, ch};
+  CHECK(scite_host_set_pane_rect(host1, SCITE_PANE_EDITOR, &v_editor, true) ==
+        SCITE_OK);
+  CHECK(scite_host_set_pane_rect(host1, SCITE_PANE_OUTPUT, &v_output, true) ==
+        SCITE_OK);
+  const double expected_v_y = flipped ? v_top : v_bot;
+  CHECK(approx_eq(editorView1.frame.origin.y, expected_v_y));
+  CHECK(approx_eq(outputView1.frame.origin.y, expected_v_y));
+  CHECK(approx_eq(editorView1.frame.size.height, v_h));
+  CHECK(approx_eq(outputView1.frame.size.height, v_h));
+  CHECK(approx_eq(editorView1.frame.size.width, v_ed_w));
+  CHECK(approx_eq(outputView1.frame.origin.x, v_ed_w + 5.0));
+  CHECK(approx_eq(outputView1.frame.size.width, v_out_w));
   CHECK(!outputView1.isHidden);
+
+  // Restore horizontal (Bottom) split layout before live-resize assertions.
+  CHECK(scite_host_set_pane_rect(host1, SCITE_PANE_EDITOR, &editor_rect,
+                                 true) == SCITE_OK);
+  CHECK(scite_host_set_pane_rect(host1, SCITE_PANE_OUTPUT, &output_rect,
+                                 true) == SCITE_OK);
 
   // Trigger live resize via NSWindow setContentSize: (grow)
   const CGFloat new_cw = 1240.0;

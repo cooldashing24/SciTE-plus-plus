@@ -94,6 +94,7 @@ public:
                               bool use_tabs);
   SciteStatus set_output_size(bool vertical_split, int32_t size_px);
   SciteStatus get_ui_prefs(SciteUiPrefs *out_prefs);
+  SciteStatus adjust_zoom(int32_t delta);
   SciteStatus set_parameters(const SciteKeyValue *pairs, size_t count);
   SciteStatus save_session(const char *path_utf8);
   SciteStatus load_session(const char *path_utf8);
