@@ -120,6 +120,73 @@ async fn stop_execute(app: AppHandle, host: State<'_, HostManager>) -> Result<()
     })
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FindInFilesRequest {
+    find_text: String,
+    directory: String,
+    #[serde(default)]
+    file_filter: String,
+    #[serde(default)]
+    match_case: bool,
+    #[serde(default)]
+    whole_word: bool,
+    #[serde(default = "default_true")]
+    recurse_subdirs: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[tauri::command]
+async fn find_in_files(
+    params: FindInFilesRequest,
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<(), String> {
+    if params.find_text.is_empty() {
+        return Err("findText must not be empty".to_string());
+    }
+    if params.directory.is_empty() {
+        return Err("directory must not be empty".to_string());
+    }
+    let c_find = CString::new(params.find_text)
+        .map_err(|_| "findText contains interior NUL byte".to_string())?;
+    let c_dir = CString::new(params.directory)
+        .map_err(|_| "directory contains interior NUL byte".to_string())?;
+    let c_filter = CString::new(params.file_filter)
+        .map_err(|_| "fileFilter contains interior NUL byte".to_string())?;
+    let match_case = params.match_case;
+    let whole_word = params.whole_word;
+    let recurse_subdirs = params.recurse_subdirs;
+    host.with_host(&app, move |raw| unsafe {
+        let native_params = ffi::SciteFindInFilesParams {
+            find_text: c_find.as_ptr(),
+            directory: c_dir.as_ptr(),
+            file_filter: c_filter.as_ptr(),
+            match_case,
+            whole_word,
+            recurse_subdirs,
+        };
+        call_checked(raw, ffi::scite_host_find_in_files(raw, &native_params))
+    })
+}
+
+#[tauri::command]
+async fn goto_line(
+    line: i64,
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<(), String> {
+    if line < 1 {
+        return Err("line must be >= 1".to_string());
+    }
+    host.with_host(&app, move |raw| unsafe {
+        call_checked(raw, ffi::scite_host_goto_line(raw, line))
+    })
+}
+
 #[tauri::command]
 async fn set_pane_rect(
     pane: String,
@@ -284,10 +351,12 @@ pub fn run() {
             activate_buffer,
             close_buffer,
             compile_and_run,
+            find_in_files,
             focus_pane,
             get_host_state,
             get_languages,
             get_ui_prefs,
+            goto_line,
             new_buffer,
             open_dialog,
             open_path,
@@ -348,10 +417,12 @@ mod tests {
         "activate_buffer",
         "close_buffer",
         "compile_and_run",
+        "find_in_files",
         "focus_pane",
         "get_host_state",
         "get_languages",
         "get_ui_prefs",
+        "goto_line",
         "new_buffer",
         "open_dialog",
         "open_path",
