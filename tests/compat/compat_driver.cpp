@@ -1872,8 +1872,9 @@ int main(int argc, char **argv) {
               << (c.failures > 0 ? (" (" + std::to_string(c.failures) + ")") : "")
               << " [" << c.note << "]\n";
   }
-  std::cout << "  Upstream Differential Parity: SKIP "
-               "[requires Linux/GTK oracle CI job; #26]\n";
+  std::cout << "  Upstream Differential Parity: INFO "
+               "[local golden parity runs via oracle_golden_parity (ctest); "
+               "live GTK oracle runs via CI upstream-oracle]\n";
 
   if (g_failures > 0) {
     std::cerr << g_failures << " check(s) failed\n";

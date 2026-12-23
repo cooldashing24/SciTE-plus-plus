@@ -114,6 +114,20 @@ async fn compile_and_run(app: AppHandle, host: State<'_, HostManager>) -> Result
 }
 
 #[tauri::command]
+async fn run_tool_index(
+    index: i32,
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<(), String> {
+    if !(0..=99).contains(&index) {
+        return Err("tool index must be between 0 and 99".to_string());
+    }
+    host.with_host(&app, move |raw| unsafe {
+        call_checked(raw, ffi::scite_host_run_tool_index(raw, index))
+    })
+}
+
+#[tauri::command]
 async fn stop_execute(app: AppHandle, host: State<'_, HostManager>) -> Result<(), String> {
     host.with_host(&app, |raw| unsafe {
         call_checked(raw, ffi::scite_host_stop_execute(raw))
@@ -361,6 +375,7 @@ pub fn run() {
             open_dialog,
             open_path,
             open_tabsize_dialog,
+            run_tool_index,
             save,
             save_dialog,
             set_indentation,
@@ -413,6 +428,12 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    // Positive IPC allowlist:
+    // - `scite_host_set_parameters` is intentionally NOT exposed to the WebView
+    //   to prevent raw property injection into `command.*` or
+    //   `ext.lua.startup.script`.
+    // - `export_as`, `save_copy`, and `request_quit` remain scoped to native
+    //   menu / window-lifecycle handlers rather than arbitrary WebView IPC.
     const ALLOWED_IPC_COMMANDS: &[&str] = &[
         "activate_buffer",
         "close_buffer",
@@ -427,6 +448,7 @@ mod tests {
         "open_dialog",
         "open_path",
         "open_tabsize_dialog",
+        "run_tool_index",
         "save",
         "save_dialog",
         "set_indentation",

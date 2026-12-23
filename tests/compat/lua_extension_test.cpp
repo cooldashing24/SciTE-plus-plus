@@ -2,12 +2,14 @@
 // globals, lifecycle hooks, auto-reload, error handling, and host isolation.
 // Tests strictly through the public C ABI (editor_api.h).
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "SciTE.h"
@@ -639,8 +641,11 @@ int main(int argc, char **argv) {
   }
   const char *scite_props_dir = argv[1];
 
+  static std::atomic<uint64_t> temp_counter{0};
   const fs::path root =
-      fs::temp_directory_path() / ("scitepp-lua-test-" + std::to_string(std::rand()));
+      fs::temp_directory_path() /
+      ("scitepp-lua-test-" + std::to_string(static_cast<long>(::getpid())) +
+       "-" + std::to_string(++temp_counter));
   fs::remove_all(root);
   fs::create_directories(root);
 

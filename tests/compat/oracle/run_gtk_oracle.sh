@@ -42,30 +42,27 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 # - disable default session/recent/position auto-load/save
 BASE_FLAGS="-check.if.already.open=0 -save.session=0 -save.recent=0 -save.position=0 -load.session.always=0"
 
+run_with_timeout() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 60 "$@"
+  else
+    "$@"
+  fi
+}
+
 run_scite_mode() {
   mode="$1"
   user_home="$2"
   shift 2
 
-  if command -v timeout >/dev/null 2>&1; then
-    env \
-      SciTE_HOME="$SCITE_PROPS_DIR" \
-      SciTE_USERHOME="$user_home" \
-      ORACLE_MODE="$mode" \
-      ORACLE_OUT_DIR="$OUT_DIR" \
-      ORACLE_FIXTURES_DIR="$FIXTURES_DIR" \
-      ORACLE_WORK_DIR="$WORK_DIR" \
-      timeout 60 xvfb-run -a "$SCITE_BIN" $BASE_FLAGS "$@"
-  else
-    env \
-      SciTE_HOME="$SCITE_PROPS_DIR" \
-      SciTE_USERHOME="$user_home" \
-      ORACLE_MODE="$mode" \
-      ORACLE_OUT_DIR="$OUT_DIR" \
-      ORACLE_FIXTURES_DIR="$FIXTURES_DIR" \
-      ORACLE_WORK_DIR="$WORK_DIR" \
-      xvfb-run -a "$SCITE_BIN" $BASE_FLAGS "$@"
-  fi
+  env \
+    SciTE_HOME="$SCITE_PROPS_DIR" \
+    SciTE_USERHOME="$user_home" \
+    ORACLE_MODE="$mode" \
+    ORACLE_OUT_DIR="$OUT_DIR" \
+    ORACLE_FIXTURES_DIR="$FIXTURES_DIR" \
+    ORACLE_WORK_DIR="$WORK_DIR" \
+    run_with_timeout xvfb-run -a "$SCITE_BIN" $BASE_FLAGS "$@"
 }
 
 # 1. Properties (clean upstream defaults + user override/expansion probes)
@@ -165,7 +162,7 @@ env \
   ORACLE_OUT_DIR="$OUT_DIR" \
   ORACLE_FIXTURES_DIR="$FIXTURES_DIR" \
   ORACLE_WORK_DIR="$SESS_WORK" \
-  timeout 60 xvfb-run -a "$SCITE_BIN" $BASE_FLAGS \
+  run_with_timeout xvfb-run -a "$SCITE_BIN" $BASE_FLAGS \
   "-open:$SESS_WORK/first file.cpp" \
   "-extender:OracleSessionPrepFirst" \
   "-open:$SESS_WORK/second file.py" \
@@ -181,7 +178,7 @@ env \
   ORACLE_OUT_DIR="$OUT_DIR" \
   ORACLE_FIXTURES_DIR="$FIXTURES_DIR" \
   ORACLE_WORK_DIR="$SESS_WORK" \
-  timeout 60 xvfb-run -a "$SCITE_BIN" $BASE_FLAGS \
+  run_with_timeout xvfb-run -a "$SCITE_BIN" $BASE_FLAGS \
   "-loadsession:$SESS_WORK/workspace.session" \
   "-extender:OracleSessionVerifyReload"
 

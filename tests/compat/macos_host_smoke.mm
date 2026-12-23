@@ -45,6 +45,7 @@ struct EventLog {
   bool job_running = false;
   ScitePane last_focused_pane = SCITE_PANE_NONE;
   std::string last_language;
+  std::string last_file_path;
   std::string last_error;
   bool last_dirty = false;
 };
@@ -62,6 +63,9 @@ void on_host_event(const SciteEvent *ev, void *user_data) {
     log->active_buffer_count++;
     log->last_language =
         ev->data.active_buffer.language ? ev->data.active_buffer.language : "";
+    log->last_file_path = ev->data.active_buffer.file_path
+                              ? ev->data.active_buffer.file_path
+                              : "";
     log->last_dirty = ev->data.active_buffer.dirty;
     break;
   case SCITE_EV_DIRTY_CHANGED:
@@ -510,6 +514,24 @@ int run_tests(const std::string &scite_props_dir) {
   const std::string fif_out = get_sci_text(host1, SCITE_PANE_OUTPUT);
   CHECK(fif_out.find("hit.cpp:2:int macos_grep_needle = 2;") != std::string::npos);
   CHECK(fif_out.find("Found 1 match") != std::string::npos);
+
+  const intptr_t out_lex_len =
+      send_sci(host1, SCITE_PANE_OUTPUT, SCI_GETLEXERLANGUAGE, 0, 0);
+  std::string out_lexer(static_cast<size_t>(out_lex_len) + 1, '\0');
+  send_sci(host1, SCITE_PANE_OUTPUT, SCI_GETLEXERLANGUAGE, 0,
+           reinterpret_cast<intptr_t>(out_lexer.data()));
+  out_lexer.resize(std::strlen(out_lexer.c_str()));
+  CHECK(out_lexer == "errorlist");
+
+  constexpr int32_t kIdmNextMsg = 306;
+  CHECK(scite_host_execute_command_id(host1, kIdmNextMsg) == SCITE_OK);
+  CHECK(fs::path(log1.last_file_path).filename() == "hit.cpp");
+  const intptr_t jumped_pos =
+      send_sci(host1, SCITE_PANE_EDITOR, SCI_GETCURRENTPOS);
+  const intptr_t jumped_line =
+      send_sci(host1, SCITE_PANE_EDITOR, SCI_LINEFROMPOSITION,
+               static_cast<uintptr_t>(jumped_pos));
+  CHECK(jumped_line == 1);
 
   // Verify cooperative stop_execute on Find-in-Files works before teardown.
   const fs::path big_grep_dir = temp_dir / "big_grep";

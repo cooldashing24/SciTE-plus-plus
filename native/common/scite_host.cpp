@@ -71,6 +71,10 @@ bool is_lua_error_trace(std::string_view s) noexcept {
              std::string_view::npos ||
          s.find("> Lua: string library not loaded") !=
              std::string_view::npos ||
+         s.find("> Lua: an error occurred, but cannot be reported due to "
+                "failure in _TRACEBACK") != std::string_view::npos ||
+         s.find("> Lua: scripting engine failed to initialise") !=
+             std::string_view::npos ||
          s.find(">Lua: Scintilla failure") != std::string_view::npos;
 }
 
@@ -347,14 +351,15 @@ struct FindInFilesWorker final : public Worker {
 
   void Cancel() noexcept override {
     cancel_requested.store(true, std::memory_order_release);
-    if (thread.joinable() && std::this_thread::get_id() != thread.get_id()) {
-      thread.join();
-    }
+    join_if_needed();
   }
 
   void join_if_needed() noexcept {
     if (thread.joinable() && std::this_thread::get_id() != thread.get_id()) {
-      thread.join();
+      try {
+        thread.join();
+      } catch (...) {
+      }
     }
   }
 
@@ -753,10 +758,21 @@ bool SciTEHostImpl::initialise() {
   // Upstream LuaExtension::Load() dereferences its global host pointer (still
   // null until UIAvailable() calls Initialise(this)) if extension.<pat> is set
   // in SciTEUser.properties. Defer extender calls until UIAvailable().
-  Extension *pending_ext = extender;
-  extender = nullptr;
-  ReadProperties();
-  extender = pending_ext;
+  struct ExtenderRestoreGuard {
+    Extension *&slot;
+    Extension *saved;
+    explicit ExtenderRestoreGuard(Extension *&s) noexcept
+        : slot(s), saved(s) {
+      slot = nullptr;
+    }
+    ~ExtenderRestoreGuard() noexcept { slot = saved; }
+    ExtenderRestoreGuard(const ExtenderRestoreGuard &) = delete;
+    ExtenderRestoreGuard &operator=(const ExtenderRestoreGuard &) = delete;
+  };
+  {
+    ExtenderRestoreGuard guard(extender);
+    ReadProperties();
+  }
   SetIndentSettings();
   if (owns_lua_extension_ && extender) {
     // Ensure stale curBufferIndex from any prior host is cleared before
@@ -873,10 +889,12 @@ void SciTEHostImpl::scintilla_notify_trampoline(void *ctx,
 }
 
 void SciTEHostImpl::Trace(const char *s) {
-  if (!s || !wOutput.CanCall()) {
+  if (!s) {
     return;
   }
-  SciTEBase::Trace(s);
+  if (wOutput.CanCall()) {
+    SciTEBase::Trace(s);
+  }
   const std::string_view sv(s);
   if (is_lua_error_trace(sv)) {
     std::string msg(sv);
@@ -2426,19 +2444,27 @@ void SciTEHostImpl::append_grep_output_chunk(std::string_view chunk) {
   colourise_output_from(prev_len);
 }
 
-void SciTEHostImpl::cancel_find_in_files(bool emit_event) {
-  if (!find_worker_) {
+void SciTEHostImpl::finish_find_in_files(
+    std::unique_ptr<FindInFilesWorker> worker, bool cancelled,
+    bool emit_event) {
+  if (!worker) {
     return;
   }
-  std::unique_ptr<FindInFilesWorker> worker = std::move(find_worker_);
   const std::string label = current_grep_label_;
   current_grep_label_.clear();
   current_grep_seq_ = 0;
 
-  jobQueue.SetCancelFlag(true);
-  worker->Cancel();
+  if (cancelled) {
+    jobQueue.SetCancelFlag(true);
+    worker->Cancel();
+  } else {
+    worker->join_if_needed();
+  }
 
   const std::vector<std::string> trailing = worker->take_chunks();
+  const bool was_cancelled =
+      cancelled || worker->cancel_requested.load(std::memory_order_acquire) ||
+      jobQueue.Cancelled();
   const size_t matches = worker->match_count.load(std::memory_order_acquire);
   const double duration_sec =
       worker->duration_sec.load(std::memory_order_acquire);
@@ -2449,7 +2475,8 @@ void SciTEHostImpl::cancel_find_in_files(bool emit_event) {
       append_grep_output_chunk(chunk);
     }
     const SA::Position prev_len = wOutput.Length();
-    OutputAppendString(format_find_summary(true, matches, duration_sec));
+    OutputAppendString(
+        format_find_summary(was_cancelled, matches, duration_sec));
     colourise_output_from(prev_len);
     wOutput.GotoPos(0);
   }
@@ -2461,6 +2488,13 @@ void SciTEHostImpl::cancel_find_in_files(bool emit_event) {
     CheckMenus();
     emit_job_state_changed(false, label.c_str());
   }
+}
+
+void SciTEHostImpl::cancel_find_in_files(bool emit_event) {
+  if (!find_worker_) {
+    return;
+  }
+  finish_find_in_files(std::move(find_worker_), true, emit_event);
 }
 
 void SciTEHostImpl::handle_find_in_files_worker_cmd(int kind, uint32_t seq,
@@ -2482,36 +2516,7 @@ void SciTEHostImpl::handle_find_in_files_worker_cmd(int kind, uint32_t seq,
     return;
   }
   if (kind == kWorkFindInFilesDone) {
-    std::unique_ptr<FindInFilesWorker> worker = std::move(find_worker_);
-    const std::string label = current_grep_label_;
-    current_grep_label_.clear();
-    current_grep_seq_ = 0;
-
-    worker->join_if_needed();
-    const std::vector<std::string> chunks = worker->take_chunks();
-    const bool cancelled =
-        worker->cancel_requested.load(std::memory_order_acquire) ||
-        jobQueue.Cancelled();
-    const size_t matches = worker->match_count.load(std::memory_order_acquire);
-    const double duration_sec =
-        worker->duration_sec.load(std::memory_order_acquire);
-
-    if (wOutput.CanCall()) {
-      ensure_output_errorlist_lexer();
-      for (const std::string &chunk : chunks) {
-        append_grep_output_chunk(chunk);
-      }
-      const SA::Position prev_len = wOutput.Length();
-      OutputAppendString(format_find_summary(cancelled, matches, duration_sec));
-      colourise_output_from(prev_len);
-      wOutput.GotoPos(0);
-    }
-
-    grep_output_pane_bytes_ = 0;
-    grep_output_truncated_ = false;
-    jobQueue.SetExecuting(false);
-    CheckMenus();
-    emit_job_state_changed(false, label.c_str());
+    finish_find_in_files(std::move(find_worker_), false, true);
   }
 }
 

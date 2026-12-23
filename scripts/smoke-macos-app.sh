@@ -60,6 +60,7 @@ expected_cmds = [
     "open_dialog",
     "open_path",
     "open_tabsize_dialog",
+    "run_tool_index",
     "save",
     "save_dialog",
     "set_indentation",

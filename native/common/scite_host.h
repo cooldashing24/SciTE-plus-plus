@@ -219,6 +219,8 @@ private:
   void handle_job_exit(uint64_t job_id, const JobExitInfo &info);
   void post_task(std::function<void()> fn);
   void cancel_find_in_files(bool emit_event);
+  void finish_find_in_files(std::unique_ptr<FindInFilesWorker> worker,
+                            bool cancelled, bool emit_event);
   void handle_find_in_files_worker_cmd(int kind, uint32_t seq, Worker *pWorker);
   void append_grep_output_chunk(std::string_view chunk);
   void run_find_in_files_internal(FindInFilesWorker *worker);

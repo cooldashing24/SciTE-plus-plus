@@ -486,8 +486,11 @@ std::string run_find_span(SciteHost *host, const SciteFindParams &params,
   return std::to_string(s) + "-" + std::to_string(e);
 }
 
-void dump_find_replace(const char *scite_props_dir, const fs::path &out_dir) {
-  SciteHostConfig cfg = make_config(scite_props_dir, nullptr);
+void dump_find_replace(const char *scite_props_dir, const fs::path &out_dir,
+                       const fs::path &tmp_root) {
+  const fs::path user_home = tmp_root / "find_replace_home";
+  fs::create_directories(user_home);
+  SciteHostConfig cfg = make_config(scite_props_dir, user_home.c_str());
   SciteHost *host = nullptr;
   must_ok(scite_host_create(&cfg, &host), "scite_host_create(find_replace)");
 
@@ -819,7 +822,7 @@ int main(int argc, char **argv) {
   ScopedTempDir tmp("scitepp-oracle-dump");
   dump_properties(scite_props_dir, out_dir, tmp.root);
   dump_languages(scite_props_dir, fixtures_dir, out_dir, tmp.root);
-  dump_find_replace(scite_props_dir, out_dir);
+  dump_find_replace(scite_props_dir, out_dir, tmp.root);
   dump_lua(scite_props_dir, out_dir, tmp.root);
   dump_session(scite_props_dir, out_dir, tmp.root);
 

@@ -3,6 +3,7 @@
 // (Runs separately from compat_driver so compat_driver stays strictly C ABI
 // without conflicting with Ticket #17's scite_host_execute_command_id work.)
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 #include "scite_host.h"
@@ -62,9 +64,11 @@ int main(int argc, char **argv) {
   }
   const char *scite_props_dir = argv[1];
 
+  static std::atomic<uint64_t> temp_counter{0};
   const fs::path tmp =
       fs::temp_directory_path() /
-      ("scitepp-errjump-" + std::to_string(std::rand()));
+      ("scitepp-errjump-" + std::to_string(static_cast<long>(::getpid())) +
+       "-" + std::to_string(++temp_counter));
   fs::remove_all(tmp);
   fs::create_directories(tmp);
 
