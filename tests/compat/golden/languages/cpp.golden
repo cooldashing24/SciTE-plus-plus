@@ -1,0 +1,19 @@
+# SciTE++ Compatibility Suite normalized language golden (cpp)
+id=cpp
+file=sample.cpp
+lexer=cpp
+exception=
+probe.comment=2
+probe.keyword=5
+probe.string=6
+probe.number=4
+fold.0=0:-
+runs.0=0-7:2
+fold.1=0:H
+runs.1=0-3:5,3-4:0,4-8:11,8-10:10,10-11:0,11-12:10
+fold.2=1:-
+runs.2=0-4:0,4-9:5,9-10:0,10-14:5,14-15:0,15-16:10,16-17:11,17-18:0,18-19:10,19-20:0,20-24:6,24-25:10
+fold.3=1:-
+runs.3=0-4:0,4-10:5,10-11:0,11-13:4,13-14:10
+fold.4=1:-
+runs.4=0-1:10

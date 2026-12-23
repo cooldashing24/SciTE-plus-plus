@@ -1,0 +1,21 @@
+# SciTE++ Compatibility Suite normalized language golden (sql)
+id=sql
+file=sample.sql
+lexer=sql
+exception=
+probe.comment=2
+probe.keyword=5
+probe.string=7
+probe.number=4
+fold.0=0:-
+runs.0=0-7:2
+fold.1=0:H
+runs.1=0-5:5
+fold.2=1:-
+runs.2=0-2:0,2-8:5,8-9:0,9-11:11,11-12:10,12-13:0,13-17:7,17-18:0,18-20:5,20-21:0,21-26:11
+fold.3=1:-
+runs.3=0-2:0,2-6:5,6-7:0,7-12:11
+fold.4=1:-
+runs.4=0-2:0,2-7:5,7-8:0,8-13:11,13-14:0,14-15:10,15-16:0,16-18:4,18-19:10
+fold.5=1:-
+runs.5=0-3:5,3-4:10

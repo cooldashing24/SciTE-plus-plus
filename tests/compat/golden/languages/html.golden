@@ -1,0 +1,22 @@
+# SciTE++ Compatibility Suite normalized language golden (html)
+id=html
+file=sample.html
+lexer=hypertext
+exception=
+probe.comment=9
+probe.tag=1
+probe.attribute=3
+probe.string=6
+probe.number=5
+fold.0=0:-
+runs.0=0-13:9
+fold.1=0:H
+runs.1=0-6:1
+fold.2=1:H
+runs.2=0-6:1
+fold.3=2:-
+runs.3=0-2:0,2-4:1,4-5:8,5-10:3,10-11:8,11-17:6,17-18:8,18-28:3,28-29:8,29-31:5,31-32:1,32-37:0,37-41:1
+fold.4=2:-
+runs.4=0-7:1
+fold.5=1:-
+runs.5=0-7:1

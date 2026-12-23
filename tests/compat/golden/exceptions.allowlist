@@ -1,0 +1,10 @@
+# Compatibility Suite Golden Divergence Allowlist
+#
+# Format (whitespace-separated fields, '#' starts a comment):
+#   <golden-id> <key> <EXC-NNN> <reason>
+#
+# Use '*' for <key> to allowlist any divergence in that golden file.
+# Every referenced EXC-NNN MUST exist in docs/compatibility/exceptions.md.
+#
+# Example:
+#   rust lexer EXC-004 upstream excludes rust in imports.exclude by default

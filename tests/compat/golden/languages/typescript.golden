@@ -1,0 +1,19 @@
+# SciTE++ Compatibility Suite normalized language golden (typescript)
+id=typescript
+file=sample.ts
+lexer=cpp
+exception=
+probe.comment=2
+probe.keyword=5
+probe.string=6
+probe.number=4
+fold.0=0:-
+runs.0=0-7:2
+fold.1=0:H
+runs.1=0-8:5,8-9:0,9-14:11,14-15:10,15-19:11,19-20:10,20-21:0,21-27:11,27-29:10,29-30:0,30-36:11,36-37:0,37-38:10
+fold.2=1:-
+runs.2=0-4:0,4-9:5,9-10:0,10-13:11,13-14:0,14-15:10,15-16:0,16-20:6,20-21:10
+fold.3=1:-
+runs.3=0-4:0,4-10:5,10-11:0,11-13:4,13-14:10
+fold.4=1:-
+runs.4=0-1:10

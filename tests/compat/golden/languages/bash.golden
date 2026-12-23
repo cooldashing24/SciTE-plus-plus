@@ -1,0 +1,19 @@
+# SciTE++ Compatibility Suite normalized language golden (bash)
+id=bash
+file=sample.sh
+lexer=bash
+exception=
+probe.comment=2
+probe.keyword=4
+probe.string=5
+probe.number=3
+fold.0=0:-
+runs.0=0-6:2
+fold.1=0:H
+runs.1=0-2:4,2-3:0,3-7:4,7-8:7,8-9:0,9-13:4
+fold.2=1:-
+runs.2=0-4:0,4-7:8,7-8:7,8-12:5
+fold.3=1:-
+runs.3=0-4:0,4-8:4,8-9:0,9-11:3,11-12:0,12-18:5
+fold.4=1:-
+runs.4=0-2:4

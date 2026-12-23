@@ -1,0 +1,19 @@
+# SciTE++ Compatibility Suite normalized language golden (rust)
+id=rust
+file=sample.rs
+lexer=rust
+exception=EXC-004
+probe.comment=2
+probe.keyword=6
+probe.number=5
+probe.string=13
+fold.0=0:-
+runs.0=0-7:2
+fold.1=0:H
+runs.1=0-2:6,2-3:0,3-7:17,7-9:16,9-10:0,10-11:16
+fold.2=1:-
+runs.2=0-4:0,4-7:6,7-8:0,8-9:17,9-10:0,10-11:16,11-12:0,12-14:5,14-15:16
+fold.3=1:-
+runs.3=0-4:0,4-7:6,7-8:0,8-9:17,9-10:0,10-11:16,11-12:0,12-16:13,16-17:16
+fold.4=1:-
+runs.4=0-1:16
