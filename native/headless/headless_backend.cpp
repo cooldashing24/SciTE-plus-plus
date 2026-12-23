@@ -50,7 +50,9 @@ namespace {
 
 class HeadlessPlatformBackend final : public PlatformBackend {
 public:
-  HeadlessPlatformBackend() : creator_thread_(std::this_thread::get_id()) {}
+  HeadlessPlatformBackend()
+      : creator_thread_(std::this_thread::get_id()),
+        alive_(std::make_shared<std::atomic<bool>>(true)) {}
 
   bool create_views(NotifyFn notify, void *ctx,
                     GUI::ScintillaWindow &wEditor,
@@ -63,7 +65,7 @@ public:
   }
 
   void destroy_views() noexcept override {
-    alive_.store(false, std::memory_order_release);
+    alive_->store(false, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(task_mutex_);
       std::queue<std::function<void()>> empty;
@@ -111,18 +113,25 @@ public:
 
   void post_on_main_thread(int cmd, Worker *pWorker,
                            SciTEBase *owner) override {
-    if (owner) {
-      owner->WorkerCommand(cmd, pWorker);
+    if (!owner || !alive_->load(std::memory_order_acquire)) {
+      return;
     }
+    std::shared_ptr<std::atomic<bool>> alive = alive_;
+    post_main_thread_task([alive, cmd, pWorker, owner]() {
+      if (!alive->load(std::memory_order_acquire)) {
+        return;
+      }
+      owner->WorkerCommand(cmd, pWorker);
+    });
   }
 
   void post_main_thread_task(std::function<void()> task) override {
-    if (!task || !alive_.load(std::memory_order_acquire)) {
+    if (!task || !alive_->load(std::memory_order_acquire)) {
       return;
     }
     {
       std::lock_guard<std::mutex> lock(task_mutex_);
-      if (!alive_.load(std::memory_order_acquire)) {
+      if (!alive_->load(std::memory_order_acquire)) {
         return;
       }
       task_queue_.push(std::move(task));
@@ -147,7 +156,7 @@ public:
       }
     }
     for (auto &fn : batch) {
-      if (!alive_.load(std::memory_order_acquire)) {
+      if (!alive_->load(std::memory_order_acquire)) {
         break;
       }
       try {
@@ -178,7 +187,7 @@ private:
   }
 
   std::thread::id creator_thread_;
-  std::atomic<bool> alive_{true};
+  std::shared_ptr<std::atomic<bool>> alive_;
   std::mutex task_mutex_;
   std::condition_variable task_cv_;
   std::queue<std::function<void()>> task_queue_;

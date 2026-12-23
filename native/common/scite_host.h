@@ -48,11 +48,15 @@
 
 namespace scite_host {
 
+struct FindInFilesWorker;
+
 /**
  * Concrete SciTE++ application host subclassing upstream SciTE 5.7.0 SciTEBase.
  * Strictly free of Objective-C, AppKit, Win32, and GTK headers.
  */
 class SciTEHostImpl final : public SciTEBase {
+  friend struct FindInFilesWorker;
+
 public:
   SciTEHostImpl(const SciteHostConfig &config,
                 std::unique_ptr<PlatformBackend> backend,
@@ -88,6 +92,7 @@ public:
                            intptr_t lparam, intptr_t *out_result);
   SciteStatus find_text(const SciteFindParams *params, bool *out_found);
   SciteStatus replace_text(const SciteFindParams *params, int32_t *out_count);
+  SciteStatus find_in_files(const SciteFindInFilesParams *params);
   SciteStatus goto_line(int64_t line_1based);
   SciteStatus set_tab_size(int32_t tab_width, bool use_tabs);
   SciteStatus set_indentation(int32_t tab_width, int32_t indent_size,
@@ -165,6 +170,10 @@ protected:
   void EnableAMenuItem(int wIDCheckItem, bool val) override;
   void AddToPopUp(const char *label, int cmd = 0, bool enabled = true) override;
   void PostOnMainThread(int cmd, Worker *pWorker) override;
+  void WorkerCommand(int cmd, Worker *pWorker) override;
+  bool GrepIntoDirectory(const FilePath &directory) override;
+  void OutputAppendStringSynchronised(std::string_view s) override;
+  void ShowOutputOnMainThread() override;
 
   void Notify(SCNotification *notification) override;
   void SetMenuItem(int menuNumber, int position, int itemID,
@@ -207,10 +216,21 @@ private:
   void finish_job_execution(bool cancelled);
   void handle_job_exit(uint64_t job_id, const JobExitInfo &info);
   void post_task(std::function<void()> fn);
+  void cancel_find_in_files(bool emit_event);
+  void handle_find_in_files_worker_cmd(int kind, uint32_t seq, Worker *pWorker);
+  void append_grep_output_chunk(std::string_view chunk);
+  void run_find_in_files_internal(FindInFilesWorker *worker);
 
   std::unique_ptr<PlatformBackend> backend_;
   std::shared_ptr<std::atomic<bool>> job_alive_;
   std::unique_ptr<PosixJobRunner> job_runner_;
+  std::unique_ptr<FindInFilesWorker> find_worker_;
+  std::atomic<bool> grep_recurse_subdirs_{true};
+  uint32_t next_grep_seq_ = 0;
+  uint32_t current_grep_seq_ = 0;
+  std::string current_grep_label_;
+  size_t grep_output_pane_bytes_ = 0;
+  bool grep_output_truncated_ = false;
   std::optional<Job> pending_after_success_;
   size_t icmd_ = 0;
   uint64_t active_job_id_ = 0;

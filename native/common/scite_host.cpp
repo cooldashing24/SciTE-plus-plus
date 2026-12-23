@@ -8,8 +8,10 @@
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <queue>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -113,6 +115,61 @@ constexpr size_t kMaxParameterPairs = 256;
 constexpr size_t kMaxLastJobOutputBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxJobOutputPaneBytes = 8 * 1024 * 1024;
 constexpr char kJobOutputTruncatedMsg[] = "\n>Output truncated after 8 MiB\n";
+
+constexpr int kWorkFindInFilesMask = 0x70000000;
+constexpr int kWorkFindInFilesOutput = 0x10000000;
+constexpr int kWorkFindInFilesShowOutput = 0x20000000;
+constexpr int kWorkFindInFilesDone = 0x30000000;
+constexpr uint32_t kWorkFindInFilesSeqMask = 0x0FFFFFFFu;
+constexpr size_t kGrepCoalesceBytes = 16 * 1024;
+constexpr auto kGrepCoalesceInterval = std::chrono::milliseconds(25);
+
+std::string normalize_file_patterns(std::string_view raw) {
+  std::string out;
+  out.reserve(raw.size());
+  bool prev_space = true;
+  for (char ch : raw) {
+    if (ch == ';' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+      if (!prev_space) {
+        out.push_back(' ');
+        prev_space = true;
+      }
+    } else {
+      out.push_back(ch);
+      prev_space = false;
+    }
+  }
+  while (!out.empty() && out.back() == ' ') {
+    out.pop_back();
+  }
+  return out;
+}
+
+std::string format_find_summary(bool cancelled, size_t match_count,
+                                double duration_sec) {
+  std::string msg = ">";
+  if (cancelled) {
+    msg += "Search cancelled";
+    if (match_count > 0) {
+      msg += " (";
+      msg += StdStringFromInteger(static_cast<intptr_t>(match_count));
+      msg += (match_count == 1) ? " match" : " matches";
+      msg += " before cancel)";
+    }
+  } else if (match_count == 0) {
+    msg += "No matches found";
+  } else {
+    msg += "Found ";
+    msg += StdStringFromInteger(static_cast<intptr_t>(match_count));
+    msg += (match_count == 1) ? " match" : " matches";
+  }
+  msg += "    Time: ";
+  msg += StdStringFromDouble(duration_sec, 3);
+  msg += "s\n";
+  return msg;
+}
+
+thread_local FindInFilesWorker *g_active_grep_worker = nullptr;
 
 bool is_allowed_language_name(std::string_view name) noexcept {
   if (name.empty() || name.size() > kMaxLanguageNameLen) {
@@ -222,6 +279,147 @@ SciteStatus guarded_call(SciteHost *host, Fn &&fn) noexcept {
 
 } // namespace
 
+struct FindInFilesWorker final : public Worker {
+  SciTEHostImpl *owner = nullptr;
+  uint32_t seq = 0;
+  GrepFlags flags = GrepFlags::none;
+  FilePath directory;
+  GUI::gui_string file_types;
+  GUI::gui_string excluded_types;
+  std::string search_text;
+  std::string label;
+
+  std::atomic<bool> cancel_requested{false};
+  std::atomic<size_t> match_count{0};
+  std::atomic<bool> saw_header{false};
+  std::chrono::steady_clock::time_point start_time{};
+  std::atomic<double> duration_sec{0.0};
+
+  std::mutex output_mutex;
+  std::queue<std::string> output_chunks;
+  std::string pending_chunk;
+  std::chrono::steady_clock::time_point last_flush{};
+
+  std::thread thread;
+
+  void Cancel() noexcept override {
+    cancel_requested.store(true, std::memory_order_release);
+    if (thread.joinable() && std::this_thread::get_id() != thread.get_id()) {
+      thread.join();
+    }
+  }
+
+  void join_if_needed() noexcept {
+    if (thread.joinable() && std::this_thread::get_id() != thread.get_id()) {
+      thread.join();
+    }
+  }
+
+  void post_cmd(int kind) noexcept {
+    if (!owner) {
+      return;
+    }
+    const int cmd = kind | static_cast<int>(seq & kWorkFindInFilesSeqMask);
+    owner->PostOnMainThread(cmd, this);
+  }
+
+  void enqueue_output(std::string_view s) {
+    if (s.empty()) {
+      return;
+    }
+    // Upstream InternalGrep emits header first, hit batches next, and a bare
+    // footer last (">\n" or ">    Time: ...\n"). Replace the bare footer with
+    // our match-count + elapsed-time summary on completion.
+    const bool is_header =
+        !saw_header.load(std::memory_order_relaxed) &&
+        s.starts_with(">Internal search for ");
+    if (is_header) {
+      saw_header.store(true, std::memory_order_relaxed);
+    } else if (s == ">\n" ||
+               (s.starts_with(">    Time: ") && s.ends_with("\n"))) {
+      return;
+    } else {
+      const size_t lines = static_cast<size_t>(
+          std::count(s.begin(), s.end(), '\n'));
+      if (lines > 0) {
+        match_count.fetch_add(lines, std::memory_order_relaxed);
+      }
+    }
+
+    bool should_post = false;
+    {
+      std::lock_guard<std::mutex> lock(output_mutex);
+      pending_chunk.append(s.data(), s.size());
+      const auto now = std::chrono::steady_clock::now();
+      if (is_header || pending_chunk.size() >= kGrepCoalesceBytes ||
+          (now - last_flush) >= kGrepCoalesceInterval) {
+        output_chunks.push(std::move(pending_chunk));
+        pending_chunk.clear();
+        last_flush = now;
+        should_post = true;
+      }
+    }
+    if (should_post && !cancel_requested.load(std::memory_order_acquire)) {
+      post_cmd(kWorkFindInFilesOutput);
+    }
+  }
+
+  void flush_output() {
+    bool should_post = false;
+    {
+      std::lock_guard<std::mutex> lock(output_mutex);
+      if (!pending_chunk.empty()) {
+        output_chunks.push(std::move(pending_chunk));
+        pending_chunk.clear();
+        last_flush = std::chrono::steady_clock::now();
+        should_post = true;
+      }
+    }
+    if (should_post && !cancel_requested.load(std::memory_order_acquire)) {
+      post_cmd(kWorkFindInFilesOutput);
+    }
+  }
+
+  std::vector<std::string> take_chunks() {
+    std::vector<std::string> out;
+    std::lock_guard<std::mutex> lock(output_mutex);
+    if (!pending_chunk.empty()) {
+      output_chunks.push(std::move(pending_chunk));
+      pending_chunk.clear();
+    }
+    out.reserve(output_chunks.size());
+    while (!output_chunks.empty()) {
+      out.push_back(std::move(output_chunks.front()));
+      output_chunks.pop();
+    }
+    return out;
+  }
+
+  void Execute() noexcept override {
+    g_active_grep_worker = this;
+    start_time = std::chrono::steady_clock::now();
+    last_flush = start_time;
+    try {
+      if (owner) {
+        owner->run_find_in_files_internal(this);
+      }
+    } catch (...) {
+    }
+    try {
+      flush_output();
+    } catch (...) {
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - start_time;
+    duration_sec.store(std::chrono::duration<double>(elapsed).count(),
+                       std::memory_order_release);
+    g_active_grep_worker = nullptr;
+    SetCompleted();
+    if (!cancel_requested.load(std::memory_order_acquire)) {
+      post_cmd(kWorkFindInFilesDone);
+    }
+  }
+};
+
 SciTEHostImpl::SciTEHostImpl(const SciteHostConfig &config,
                              std::unique_ptr<PlatformBackend> backend,
                              Extension *ext)
@@ -243,6 +441,7 @@ SciTEHostImpl::~SciTEHostImpl() {
   }
   ++active_job_id_;
   pending_after_success_.reset();
+  cancel_find_in_files(false);
   if (job_runner_) {
     job_runner_->stop();
     job_runner_.reset();
@@ -2039,6 +2238,10 @@ void SciTEHostImpl::Execute() {
 }
 
 void SciTEHostImpl::StopExecute() {
+  if (find_worker_) {
+    cancel_find_in_files(true);
+    return;
+  }
   const bool was_running =
       jobQueue.IsExecuting() || (job_runner_ && job_runner_->is_running());
   const std::string label = current_job_label_;
@@ -2063,6 +2266,275 @@ void SciTEHostImpl::StopExecute() {
   }
 }
 
+void SciTEHostImpl::run_find_in_files_internal(FindInFilesWorker *worker) {
+  if (!worker) {
+    return;
+  }
+  SA::Position original_end = 0;
+  InternalGrep(worker->flags, worker->directory, worker->file_types,
+               worker->excluded_types, worker->search_text, original_end);
+}
+
+bool SciTEHostImpl::GrepIntoDirectory(const FilePath &directory) {
+  if (!grep_recurse_subdirs_.load(std::memory_order_acquire)) {
+    return false;
+  }
+  return SciTEBase::GrepIntoDirectory(directory);
+}
+
+void SciTEHostImpl::OutputAppendStringSynchronised(std::string_view s) {
+  if (g_active_grep_worker != nullptr && g_active_grep_worker->owner == this) {
+    g_active_grep_worker->enqueue_output(s);
+    return;
+  }
+  if (backend_ && backend_->is_main_thread()) {
+    SciTEBase::OutputAppendStringSynchronised(s);
+    return;
+  }
+  std::string copy(s);
+  post_task([this, copy = std::move(copy)]() {
+    if (wOutput.CanCall()) {
+      SciTEBase::OutputAppendStringSynchronised(copy);
+    }
+  });
+}
+
+void SciTEHostImpl::ShowOutputOnMainThread() {
+  if (g_active_grep_worker != nullptr && g_active_grep_worker->owner == this) {
+    if (!g_active_grep_worker->cancel_requested.load(std::memory_order_acquire)) {
+      g_active_grep_worker->post_cmd(kWorkFindInFilesShowOutput);
+    }
+    return;
+  }
+  if (backend_ && backend_->is_main_thread()) {
+    SetOutputVisibility(true);
+    return;
+  }
+  post_task([this]() { SetOutputVisibility(true); });
+}
+
+void SciTEHostImpl::append_grep_output_chunk(std::string_view chunk) {
+  if (!wOutput.CanCall() || chunk.empty() || grep_output_truncated_) {
+    return;
+  }
+  const size_t remaining =
+      grep_output_pane_bytes_ < kMaxJobOutputPaneBytes
+          ? (kMaxJobOutputPaneBytes - grep_output_pane_bytes_)
+          : 0;
+  const SA::Position prev_len = wOutput.Length();
+  if (chunk.size() <= remaining) {
+    OutputAppendString(chunk);
+    grep_output_pane_bytes_ += chunk.size();
+  } else {
+    if (remaining > 0) {
+      OutputAppendString(chunk.substr(0, remaining));
+      grep_output_pane_bytes_ += remaining;
+    }
+    OutputAppendString(kJobOutputTruncatedMsg);
+    grep_output_truncated_ = true;
+  }
+  colourise_output_from(prev_len);
+}
+
+void SciTEHostImpl::cancel_find_in_files(bool emit_event) {
+  if (!find_worker_) {
+    return;
+  }
+  std::unique_ptr<FindInFilesWorker> worker = std::move(find_worker_);
+  const std::string label = current_grep_label_;
+  current_grep_label_.clear();
+  current_grep_seq_ = 0;
+
+  jobQueue.SetCancelFlag(true);
+  worker->Cancel();
+
+  const std::vector<std::string> trailing = worker->take_chunks();
+  const size_t matches = worker->match_count.load(std::memory_order_acquire);
+  const double duration_sec =
+      worker->duration_sec.load(std::memory_order_acquire);
+
+  if (emit_event && wOutput.CanCall()) {
+    ensure_output_errorlist_lexer();
+    for (const std::string &chunk : trailing) {
+      append_grep_output_chunk(chunk);
+    }
+    const SA::Position prev_len = wOutput.Length();
+    OutputAppendString(format_find_summary(true, matches, duration_sec));
+    colourise_output_from(prev_len);
+    wOutput.GotoPos(0);
+  }
+
+  grep_output_pane_bytes_ = 0;
+  grep_output_truncated_ = false;
+  if (emit_event) {
+    jobQueue.SetExecuting(false);
+    CheckMenus();
+    emit_job_state_changed(false, label.c_str());
+  }
+}
+
+void SciTEHostImpl::handle_find_in_files_worker_cmd(int kind, uint32_t seq,
+                                                    Worker *pWorker) {
+  if (!find_worker_ || seq != current_grep_seq_ ||
+      pWorker != find_worker_.get()) {
+    return;
+  }
+  if (kind == kWorkFindInFilesShowOutput) {
+    SetOutputVisibility(true);
+    return;
+  }
+  if (kind == kWorkFindInFilesOutput) {
+    const std::vector<std::string> chunks = find_worker_->take_chunks();
+    ensure_output_errorlist_lexer();
+    for (const std::string &chunk : chunks) {
+      append_grep_output_chunk(chunk);
+    }
+    return;
+  }
+  if (kind == kWorkFindInFilesDone) {
+    std::unique_ptr<FindInFilesWorker> worker = std::move(find_worker_);
+    const std::string label = current_grep_label_;
+    current_grep_label_.clear();
+    current_grep_seq_ = 0;
+
+    worker->join_if_needed();
+    const std::vector<std::string> chunks = worker->take_chunks();
+    const bool cancelled =
+        worker->cancel_requested.load(std::memory_order_acquire) ||
+        jobQueue.Cancelled();
+    const size_t matches = worker->match_count.load(std::memory_order_acquire);
+    const double duration_sec =
+        worker->duration_sec.load(std::memory_order_acquire);
+
+    if (wOutput.CanCall()) {
+      ensure_output_errorlist_lexer();
+      for (const std::string &chunk : chunks) {
+        append_grep_output_chunk(chunk);
+      }
+      const SA::Position prev_len = wOutput.Length();
+      OutputAppendString(format_find_summary(cancelled, matches, duration_sec));
+      colourise_output_from(prev_len);
+      wOutput.GotoPos(0);
+    }
+
+    grep_output_pane_bytes_ = 0;
+    grep_output_truncated_ = false;
+    jobQueue.SetExecuting(false);
+    CheckMenus();
+    emit_job_state_changed(false, label.c_str());
+  }
+}
+
+void SciTEHostImpl::WorkerCommand(int cmd, Worker *pWorker) {
+  const int kind = cmd & kWorkFindInFilesMask;
+  if (kind == kWorkFindInFilesOutput || kind == kWorkFindInFilesShowOutput ||
+      kind == kWorkFindInFilesDone) {
+    const uint32_t seq = static_cast<uint32_t>(cmd) & kWorkFindInFilesSeqMask;
+    handle_find_in_files_worker_cmd(kind, seq, pWorker);
+    return;
+  }
+  SciTEBase::WorkerCommand(cmd, pWorker);
+}
+
+SciteStatus SciTEHostImpl::find_in_files(const SciteFindInFilesParams *params) {
+  if (!params || !params->find_text || params->find_text[0] == '\0' ||
+      !params->directory || params->directory[0] == '\0') {
+    set_last_error("params, non-empty find_text, and directory are required");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  std::error_code ec;
+  const std::filesystem::path dir_path(params->directory);
+  if (!std::filesystem::is_directory(dir_path, ec) || ec) {
+    set_last_error(std::string("directory does not exist: ") +
+                   params->directory);
+    return SCITE_ERR_IO;
+  }
+  if (find_worker_ || jobQueue.IsExecuting() ||
+      (job_runner_ && job_runner_->is_running())) {
+    set_last_error("a command or search is already executing");
+    return SCITE_ERR_INTERNAL;
+  }
+
+  // Snapshot all upstream properties on the main thread before spawning worker.
+  const std::string normalized_filter =
+      params->file_filter ? normalize_file_patterns(params->file_filter) : "";
+  const std::string normalized_exclude =
+      normalize_file_patterns(props.GetNewExpandString("find.exclude"));
+  const bool include_dot =
+      params->recurse_subdirs && (props.GetInt("find.in.dot") != 0);
+  const bool include_binary = props.GetInt("find.in.binary") != 0;
+
+  GrepFlags gf = GrepFlags::none;
+  if (params->match_case) {
+    gf = gf | GrepFlags::matchCase;
+  }
+  if (params->whole_word) {
+    gf = gf | GrepFlags::wholeWord;
+  }
+  if (include_dot) {
+    gf = gf | GrepFlags::dot;
+  }
+  if (include_binary) {
+    gf = gf | GrepFlags::binary;
+  }
+
+  // Advance nonzero 28-bit generation token for ABA-free WorkerCommand routing.
+  next_grep_seq_ = (next_grep_seq_ + 1u) & kWorkFindInFilesSeqMask;
+  if (next_grep_seq_ == 0u) {
+    next_grep_seq_ = 1u;
+  }
+
+  auto worker = std::make_unique<FindInFilesWorker>();
+  worker->owner = this;
+  worker->seq = next_grep_seq_;
+  worker->flags = gf;
+  worker->directory = FilePath(GUI::StringFromUTF8(params->directory));
+  worker->file_types = GUI::StringFromUTF8(normalized_filter);
+  worker->excluded_types = GUI::StringFromUTF8(normalized_exclude);
+  worker->search_text = params->find_text;
+  worker->label = std::string("Find in Files: ") + params->find_text;
+
+  if (wOutput.CanCall()) {
+    ensure_output_errorlist_lexer();
+    wOutput.ClearAll();
+    wOutput.MarkerDeleteAll(-1);
+  }
+  if (wEditor.CanCall()) {
+    wEditor.MarkerDeleteAll(0);
+  }
+  SetOutputVisibility(true);
+
+  grep_output_pane_bytes_ = 0;
+  grep_output_truncated_ = false;
+  grep_recurse_subdirs_.store(params->recurse_subdirs,
+                              std::memory_order_release);
+  jobQueue.SetCancelFlag(false);
+  jobQueue.SetExecuting(true);
+  current_grep_seq_ = worker->seq;
+  current_grep_label_ = worker->label;
+
+  CheckMenus();
+  emit_job_state_changed(true, current_grep_label_.c_str());
+
+  FindInFilesWorker *raw_worker = worker.get();
+  try {
+    worker->thread = std::thread([raw_worker]() { raw_worker->Execute(); });
+  } catch (const std::exception &ex) {
+    const std::string label = current_grep_label_;
+    current_grep_label_.clear();
+    current_grep_seq_ = 0;
+    jobQueue.SetExecuting(false);
+    CheckMenus();
+    emit_job_state_changed(false, label.c_str());
+    set_last_error(std::string("failed to start Find-in-Files worker: ") +
+                   ex.what());
+    return SCITE_ERR_INTERNAL;
+  }
+
+  find_worker_ = std::move(worker);
+  return SCITE_OK;
+}
+
 SciteStatus SciTEHostImpl::run_tool_index(int32_t tool_index) {
   if (tool_index < 0 || tool_index >= toolMax) {
     set_last_error("tool index out of range");
@@ -2076,8 +2548,8 @@ SciteStatus SciTEHostImpl::run_tool_index(int32_t tool_index) {
                    std::to_string(tool_index));
     return SCITE_ERR_INVALID_ARG;
   }
-  if (job_runner_ && job_runner_->is_running()) {
-    set_last_error("a command is already executing");
+  if (find_worker_ || (job_runner_ && job_runner_->is_running())) {
+    set_last_error("a command or search is already executing");
     return SCITE_ERR_INVALID_ARG;
   }
   const JobMode job_mode(props, tool_index, FileNameExt().AsUTF8());
@@ -2095,8 +2567,9 @@ SciteStatus SciTEHostImpl::stop_execute() {
 }
 
 SciteStatus SciTEHostImpl::compile_and_run() {
-  if (jobQueue.IsExecuting() || (job_runner_ && job_runner_->is_running())) {
-    set_last_error("a command is already executing");
+  if (find_worker_ || jobQueue.IsExecuting() ||
+      (job_runner_ && job_runner_->is_running())) {
+    set_last_error("a command or search is already executing");
     return SCITE_ERR_INTERNAL;
   }
   const std::string ext = FileNameExt().AsUTF8();
@@ -2437,9 +2910,9 @@ SciteStatus scite_host_replace_text(SciteHost *host,
 }
 
 SciteStatus scite_host_find_in_files(SciteHost *host,
-                                     const SciteFindInFilesParams *) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+                                     const SciteFindInFilesParams *params) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.find_in_files(params);
   });
 }
 
