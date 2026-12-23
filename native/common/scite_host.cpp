@@ -19,6 +19,7 @@
 #include "ILexer.h"
 #include "Lexilla.h"
 #include "LexillaAccess.h"
+#include "LuaExtension.h"
 
 #include "home_paths.h"
 
@@ -28,6 +29,48 @@ const GUI::gui_char appName[] = GUI_TEXT("SciTE++");
 namespace scite_host {
 
 namespace {
+
+std::mutex g_lua_owner_mutex;
+bool g_lua_owner_claimed = false;
+
+bool try_acquire_lua_extension() noexcept {
+  std::lock_guard<std::mutex> lock(g_lua_owner_mutex);
+  if (g_lua_owner_claimed) {
+    return false;
+  }
+  g_lua_owner_claimed = true;
+  return true;
+}
+
+void release_lua_extension() noexcept {
+  std::lock_guard<std::mutex> lock(g_lua_owner_mutex);
+  g_lua_owner_claimed = false;
+}
+
+struct LuaOwnerGuard {
+  bool owns = false;
+  explicit LuaOwnerGuard(bool o) noexcept : owns(o) {}
+  ~LuaOwnerGuard() {
+    if (owns) {
+      release_lua_extension();
+    }
+  }
+  LuaOwnerGuard(const LuaOwnerGuard &) = delete;
+  LuaOwnerGuard &operator=(const LuaOwnerGuard &) = delete;
+  void release() noexcept { owns = false; }
+};
+
+bool is_lua_error_trace(std::string_view s) noexcept {
+  return s.find(">Lua: error") != std::string_view::npos ||
+         s.find("> Lua: error") != std::string_view::npos ||
+         s.find("> Lua: memory allocation error") != std::string_view::npos ||
+         s.find("> Lua: unexpected error") != std::string_view::npos ||
+         s.find("> Lua: this expression is not a function") !=
+             std::string_view::npos ||
+         s.find("> Lua: string library not loaded") !=
+             std::string_view::npos ||
+         s.find(">Lua: Scintilla failure") != std::string_view::npos;
+}
 
 constexpr const char *kSavedPrefsFilename = "scitepp_state.properties";
 constexpr int32_t kMinOutputSizePx = 40;
@@ -253,6 +296,19 @@ SciTEHostImpl::~SciTEHostImpl() {
   try {
     Finalise();
   } catch (...) {
+  }
+  if (owns_lua_extension_) {
+    if (extender) {
+      try {
+        extender->Finalise();
+        // Upstream LuaExtension::Finalise() does not reset curBufferIndex.
+        extender->RemoveBuffer(0);
+      } catch (...) {
+      }
+      extender = nullptr;
+    }
+    owns_lua_extension_ = false;
+    release_lua_extension();
   }
   if (backend_) {
     backend_->destroy_views();
@@ -495,9 +551,23 @@ bool SciTEHostImpl::initialise() {
   ReadAbbrevPropFile();
   ReadPropertiesInitial();
   InitialiseBuffers();
+  // Upstream LuaExtension::Load() dereferences its global host pointer (still
+  // null until UIAvailable() calls Initialise(this)) if extension.<pat> is set
+  // in SciTEUser.properties. Defer extender calls until UIAvailable().
+  Extension *pending_ext = extender;
+  extender = nullptr;
   ReadProperties();
+  extender = pending_ext;
   SetIndentSettings();
+  if (owns_lua_extension_ && extender) {
+    // Ensure stale curBufferIndex from any prior host is cleared before
+    // ext.lua.startup.script executes inside UIAvailable().
+    extender->RemoveBuffer(0);
+  }
   UIAvailable();
+  if (extender) {
+    extender->InitBuffer(buffers.Current());
+  }
 
   // Note: SciTEBase::SciTEBase(ext) already ran; ensure buffers[0] is marked opened.
   if (Buffer *buf = CurrentBuffer()) {
@@ -600,6 +670,26 @@ void SciTEHostImpl::scintilla_notify_trampoline(void *ctx,
   try {
     self->Notify(notification);
   } catch (...) {
+  }
+}
+
+void SciTEHostImpl::Trace(const char *s) {
+  if (!s || !wOutput.CanCall()) {
+    return;
+  }
+  SciTEBase::Trace(s);
+  const std::string_view sv(s);
+  if (is_lua_error_trace(sv)) {
+    std::string msg(sv);
+    while (!msg.empty() && (msg.front() == '\n' || msg.front() == '\r')) {
+      msg.erase(0, 1);
+    }
+    while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) {
+      msg.pop_back();
+    }
+    if (!msg.empty()) {
+      emit_error(SCITE_ERR_INTERNAL, msg.c_str());
+    }
   }
 }
 
@@ -2258,9 +2348,16 @@ SciteStatus scite_host_create(const SciteHostConfig *config,
     if (!backend->is_main_thread()) {
       return SCITE_ERR_WRONG_THREAD;
     }
+    scite_host::LuaOwnerGuard lua_guard(
+        scite_host::try_acquire_lua_extension());
+    Extension *ext = lua_guard.owns ? &LuaExtension::Instance() : nullptr;
     auto host = std::make_unique<SciteHost>();
     host->impl = std::make_unique<scite_host::SciTEHostImpl>(
-        *config, std::move(backend), nullptr);
+        *config, std::move(backend), ext);
+    if (lua_guard.owns) {
+      host->impl->take_lua_ownership();
+      lua_guard.release();
+    }
     if (!host->impl->initialise()) {
       return SCITE_ERR_INTERNAL;
     }
