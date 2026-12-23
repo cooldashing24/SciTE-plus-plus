@@ -47,6 +47,28 @@ export interface HostError {
   message: string;
 }
 
+export interface JobState {
+  running: boolean;
+  commandLabel: string;
+}
+
+export interface LanguageEntry {
+  menuIndex: number;
+  idmId: number;
+  label: string;
+  extension: string;
+}
+
+export interface UiPrefs {
+  tabWidth: number;
+  indentSize: number;
+  useTabs: boolean;
+  splitVertical: boolean;
+  showOutput: boolean;
+  outputHeight: number;
+  outputWidth: number;
+}
+
 export interface HostSnapshot {
   attached: boolean;
   startupMs: number | null;
@@ -55,6 +77,7 @@ export interface HostSnapshot {
   cursor: CursorStatus | null;
   focusedPane: ScitePane;
   chrome: ChromeVisibility;
+  job: JobState;
   statusText: string;
   lastError: string;
 }

@@ -12,14 +12,20 @@ export interface DualPaneLayout {
   editor: PaneRect;
   output: PaneRect;
   outputHeight: number;
+  outputWidth: number;
+  splitVertical: boolean;
 }
 
 export const TOP_BAR_HEIGHT = 38;
 export const STATUS_BAR_HEIGHT = 24;
 export const SPLITTER_HEIGHT = 5;
+export const SPLITTER_WIDTH = 5;
 export const MIN_EDITOR_HEIGHT = 120;
 export const MIN_OUTPUT_HEIGHT = 80;
 export const DEFAULT_OUTPUT_HEIGHT = 180;
+export const MIN_EDITOR_WIDTH = 180;
+export const MIN_OUTPUT_WIDTH = 160;
+export const DEFAULT_OUTPUT_WIDTH = 320;
 
 export function clampOutputHeight(
   desired: number,
@@ -36,6 +42,19 @@ export function clampOutputHeight(
   return Math.round(Math.min(Math.max(desired, MIN_OUTPUT_HEIGHT), maxOutput));
 }
 
+export function clampOutputWidth(
+  desired: number,
+  viewportW: number,
+  splitterW = SPLITTER_WIDTH
+): number {
+  const usable = Math.max(0, viewportW - splitterW);
+  const maxOutput = Math.max(0, usable - MIN_EDITOR_WIDTH);
+  if (maxOutput < MIN_OUTPUT_WIDTH) {
+    return Math.round(maxOutput);
+  }
+  return Math.round(Math.min(Math.max(desired, MIN_OUTPUT_WIDTH), maxOutput));
+}
+
 export function computeDualPaneLayout(
   viewportW: number,
   viewportH: number,
@@ -43,11 +62,13 @@ export function computeDualPaneLayout(
   desiredOutputHeight: number,
   topBarH = TOP_BAR_HEIGHT,
   statusBarH = STATUS_BAR_HEIGHT,
-  splitterH = SPLITTER_HEIGHT
+  splitterSize = SPLITTER_HEIGHT,
+  splitVertical = false,
+  desiredOutputWidth = DEFAULT_OUTPUT_WIDTH
 ): DualPaneLayout {
   const w = Math.max(0, Math.round(viewportW));
   const h = Math.max(0, Math.round(viewportH));
-  const usable = Math.max(0, h - topBarH - statusBarH);
+  const usableH = Math.max(0, h - topBarH - statusBarH);
 
   if (!showOutput) {
     return {
@@ -55,21 +76,62 @@ export function computeDualPaneLayout(
         x: 0,
         y: topBarH,
         width: w,
-        height: usable,
+        height: usableH,
+        viewportW: w,
+        viewportH: h,
+        visible: true,
+      },
+      output: splitVertical
+        ? {
+            x: w,
+            y: topBarH,
+            width: 0,
+            height: usableH,
+            viewportW: w,
+            viewportH: h,
+            visible: false,
+          }
+        : {
+            x: 0,
+            y: topBarH + usableH,
+            width: w,
+            height: 0,
+            viewportW: w,
+            viewportH: h,
+            visible: false,
+          },
+      outputHeight: desiredOutputHeight,
+      outputWidth: desiredOutputWidth,
+      splitVertical,
+    };
+  }
+
+  if (splitVertical) {
+    const outW = clampOutputWidth(desiredOutputWidth, w, splitterSize);
+    const edW = Math.max(0, w - splitterSize - outW);
+
+    return {
+      editor: {
+        x: 0,
+        y: topBarH,
+        width: edW,
+        height: usableH,
         viewportW: w,
         viewportH: h,
         visible: true,
       },
       output: {
-        x: 0,
-        y: topBarH + usable,
-        width: w,
-        height: 0,
+        x: edW + splitterSize,
+        y: topBarH,
+        width: outW,
+        height: usableH,
         viewportW: w,
         viewportH: h,
-        visible: false,
+        visible: outW > 0,
       },
       outputHeight: desiredOutputHeight,
+      outputWidth: outW,
+      splitVertical: true,
     };
   }
 
@@ -78,9 +140,9 @@ export function computeDualPaneLayout(
     h,
     topBarH,
     statusBarH,
-    splitterH
+    splitterSize
   );
-  const edH = Math.max(0, usable - splitterH - outH);
+  const edH = Math.max(0, usableH - splitterSize - outH);
 
   return {
     editor: {
@@ -94,7 +156,7 @@ export function computeDualPaneLayout(
     },
     output: {
       x: 0,
-      y: topBarH + edH + splitterH,
+      y: topBarH + edH + splitterSize,
       width: w,
       height: outH,
       viewportW: w,
@@ -102,5 +164,7 @@ export function computeDualPaneLayout(
       visible: outH > 0,
     },
     outputHeight: outH,
+    outputWidth: desiredOutputWidth,
+    splitVertical: false,
   };
 }

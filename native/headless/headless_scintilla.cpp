@@ -346,6 +346,10 @@ void HeadlessScintilla::CopyToClipboard(
 void HeadlessScintilla::SetMouseCapture(bool on) { mouse_capture_ = on; }
 bool HeadlessScintilla::HaveMouseCapture() { return mouse_capture_; }
 
+bool HeadlessScintilla::FineTickerRunning(TickReason) { return false; }
+void HeadlessScintilla::FineTickerStart(TickReason, int, int) {}
+void HeadlessScintilla::FineTickerCancel(TickReason) {}
+
 std::string HeadlessScintilla::UTF8FromEncoded(std::string_view encoded) const {
   return std::string(encoded);
 }

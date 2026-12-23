@@ -2,6 +2,7 @@
 #define SCITE_COMMON_PLATFORM_BACKEND_H
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -19,6 +20,13 @@ namespace scite_host {
 
 using NotifyFn = void (*)(void *ctx, SCNotification *notification);
 using FocusChangedFn = void (*)(void *ctx, ScitePane pane);
+
+enum class MessageBoxChoiceKind : int {
+  ok = 0,
+  cancel = 1,
+  yes = 2,
+  no = 3,
+};
 
 /**
  * Compile-time platform backend seam between SciTEHost (native/common/)
@@ -57,6 +65,19 @@ public:
   virtual void post_on_main_thread(int cmd, Worker *pWorker,
                                    SciTEBase *owner) = 0;
 
+  /** Marshal an arbitrary callback onto the main thread.
+   *  Implementations must swallow exceptions and guard against teardown. */
+  virtual void post_main_thread_task(std::function<void()> task) {
+    (void)task;
+  }
+
+  /** Drain queued main-thread tasks on backends without an OS event loop.
+   *  Returns true if at least one task was executed. */
+  virtual bool drain_main_thread_tasks(int timeout_ms = 0) {
+    (void)timeout_ms;
+    return false;
+  }
+
   /** Return true if the current thread is allowed to call C ABI functions. */
   virtual bool is_main_thread() const noexcept = 0;
 
@@ -78,6 +99,37 @@ public:
   virtual SciteStatus save_dialog(SciTEBase *owner) {
     (void)owner;
     return SCITE_ERR_UNSUPPORTED;
+  }
+
+  /** Optional native save panel that passes the selected UTF-8 path to on_selected.
+   *  Used for Save a Copy and Export (HTML/RTF/PDF/TeX/XML). */
+  virtual SciteStatus
+  save_path_dialog(SciTEBase *owner, const std::string &suggested_name,
+                   std::function<void(const char *path_utf8)> on_selected) {
+    (void)owner;
+    (void)suggested_name;
+    (void)on_selected;
+    return SCITE_ERR_UNSUPPORTED;
+  }
+
+  /** Optional synchronous modal save panel for close/quit/build save prompts.
+   *  Returns true with a non-empty file path only when the user confirms save. */
+  virtual bool save_path_dialog_modal(SciTEBase *owner,
+                                      const std::string &suggested_name,
+                                      std::string &out_path_utf8) {
+    (void)owner;
+    (void)suggested_name;
+    out_path_utf8.clear();
+    return false;
+  }
+
+  /** Optional native alert dialog (style uses SciTEBase mbs* bitflags).
+   *  Headless backends return MessageBoxChoiceKind::ok by default. */
+  virtual MessageBoxChoiceKind message_box(const std::string &message_utf8,
+                                           int style) {
+    (void)message_utf8;
+    (void)style;
+    return MessageBoxChoiceKind::ok;
   }
 };
 

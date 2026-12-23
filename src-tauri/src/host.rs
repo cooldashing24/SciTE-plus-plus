@@ -8,13 +8,17 @@ use crate::ffi::{
 };
 use std::ffi::{c_void, CStr, CString};
 use std::mem::size_of;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc, Mutex};
-use tauri::{AppHandle, Emitter};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(target_os = "macos")]
 extern "C" {
     fn pthread_main_np() -> std::ffi::c_int;
 }
+
+const MAX_PROPERTY_VALUE_BYTES: usize = 1_048_576;
 
 pub fn is_main_thread() -> bool {
     #[cfg(target_os = "macos")]
@@ -54,22 +58,83 @@ struct EventContext {
 }
 
 unsafe extern "C" fn on_scite_event(ev: *const SciteEvent, user_data: *mut c_void) {
-    if ev.is_null() || user_data.is_null() {
-        return;
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if ev.is_null() || user_data.is_null() {
+            return;
+        }
+        let Some(owned) = copy_scite_event(ev) else {
+            return;
+        };
+        let ctx = &*(user_data as *const EventContext);
+        if let Ok(mut snap) = ctx.snapshot.lock() {
+            snap.apply_event(&owned);
+        }
+        emit_owned_event(&ctx.app, &owned);
+    }));
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPrefs {
+    pub tab_width: i32,
+    pub indent_size: i32,
+    pub use_tabs: bool,
+    pub split_vertical: bool,
+    pub show_output: bool,
+    pub output_height: i32,
+    pub output_width: i32,
+}
+
+impl From<ffi::SciteUiPrefs> for UiPrefs {
+    fn from(p: ffi::SciteUiPrefs) -> Self {
+        Self {
+            tab_width: p.tab_width,
+            indent_size: p.indent_size,
+            use_tabs: p.use_tabs,
+            split_vertical: p.split_vertical,
+            show_output: p.show_output,
+            output_height: p.output_height,
+            output_width: p.output_width,
+        }
     }
-    let Some(owned) = copy_scite_event(ev) else {
-        return;
-    };
-    let ctx = &*(user_data as *const EventContext);
-    if let Ok(mut snap) = ctx.snapshot.lock() {
-        snap.apply_event(&owned);
+}
+
+pub fn open_tabsize_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("tabsize") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
     }
-    emit_owned_event(&ctx.app, &owned);
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        "tabsize",
+        WebviewUrl::App("index.html?dialog=tabsize".into()),
+    )
+    .title("Indentation Settings")
+    .inner_size(340.0, 260.0)
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .center();
+
+    if let Some(parent) = app.get_webview_window("main") {
+        builder = builder
+            .parent(&parent)
+            .map_err(|e| format!("failed to attach dialog parent window: {e}"))?;
+    }
+    builder
+        .build()
+        .map(|_| ())
+        .map_err(|e| format!("failed to open Indentation Settings dialog: {e}"))
 }
 
 fn emit_owned_event(app: &AppHandle, event: &OwnedSciteEvent) {
     match event {
         OwnedSciteEvent::TabListChanged(p) => {
+            if let Some(reg) = app.try_state::<crate::menu::MenuRegistry>() {
+                reg.rebuild_buffers(app, p);
+            }
             let _ = app.emit("scite-tab-list", p);
         }
         OwnedSciteEvent::ActiveBufferChanged(p) => {
@@ -88,15 +153,35 @@ fn emit_owned_event(app: &AppHandle, event: &OwnedSciteEvent) {
             let _ = app.emit("scite-focus-changed", p);
         }
         OwnedSciteEvent::ChromeVisibility(p) => {
+            if let Some(reg) = app.try_state::<crate::menu::MenuRegistry>() {
+                reg.apply_checked(crate::menu::IDM_TOGGLEOUTPUT, p.show_output);
+            }
             let _ = app.emit("scite-chrome-visibility", p);
         }
         OwnedSciteEvent::MenuStateChanged(p) => {
+            if let Some(reg) = app.try_state::<crate::menu::MenuRegistry>() {
+                reg.apply_menu_state(p);
+            }
             let _ = app.emit("scite-menu-state", p);
         }
         OwnedSciteEvent::OpenChildDialog(id) => {
+            if *id == 2 {
+                if let Err(err) = open_tabsize_window(app) {
+                    let _ = app.emit(
+                        "scite-error",
+                        crate::events::HostError {
+                            code: -1,
+                            message: err,
+                        },
+                    );
+                }
+            }
             let _ = app.emit("scite-open-dialog", *id);
         }
         OwnedSciteEvent::JobStateChanged(p) => {
+            if let Some(reg) = app.try_state::<crate::menu::MenuRegistry>() {
+                reg.set_stop_enabled(p.running);
+            }
             let _ = app.emit("scite-job-state", p);
         }
         OwnedSciteEvent::Error(p) => {
@@ -196,7 +281,7 @@ impl HostManager {
 
         let mut raw_host: *mut SciteHost = std::ptr::null_mut();
         let create_status = ffi::scite_host_create(&config, &mut raw_host);
-        if create_status != SciteStatus::Ok || raw_host.is_null() {
+        if create_status != SciteStatus::Ok as i32 || raw_host.is_null() {
             let err = if !raw_host.is_null() {
                 let msg = read_last_error(raw_host);
                 ffi::scite_host_destroy(raw_host);
@@ -205,11 +290,11 @@ impl HostManager {
                 String::new()
             };
             drop(Box::from_raw(ctx_ptr));
-            return status_to_result(create_status, &err);
+            return status_to_result(decode_status(create_status), &err);
         }
 
         let win = ScitePlatformWindow {
-            kind: ScitePlatformKind::Macos,
+            kind: ScitePlatformKind::Macos as i32,
             handle: ScitePlatformHandle {
                 macos: SciteMacosWindow {
                     ns_window,
@@ -218,17 +303,17 @@ impl HostManager {
             },
         };
         let attach_status = ffi::scite_host_attach(raw_host, &win);
-        if attach_status != SciteStatus::Ok {
+        if attach_status != SciteStatus::Ok as i32 {
             let msg = read_last_error(raw_host);
-            ffi::scite_host_detach(raw_host);
+            let _ = ffi::scite_host_detach(raw_host);
             ffi::scite_host_destroy(raw_host);
             drop(Box::from_raw(ctx_ptr));
-            return status_to_result(attach_status, &msg);
+            return status_to_result(decode_status(attach_status), &msg);
         }
 
         if let Ok(mut guard) = self.host.lock() {
             if guard.is_some() {
-                ffi::scite_host_detach(raw_host);
+                let _ = ffi::scite_host_detach(raw_host);
                 ffi::scite_host_destroy(raw_host);
                 drop(Box::from_raw(ctx_ptr));
                 return Err("native editor host is already attached".to_string());
@@ -238,7 +323,7 @@ impl HostManager {
                 event_ctx: ctx_ptr,
             });
         } else {
-            ffi::scite_host_detach(raw_host);
+            let _ = ffi::scite_host_detach(raw_host);
             ffi::scite_host_destroy(raw_host);
             drop(Box::from_raw(ctx_ptr));
             return Err("host mutex poisoned".to_string());
@@ -282,25 +367,109 @@ impl HostManager {
         f(raw)
     }
 
+    pub fn read_property(&self, app: &AppHandle, key: &str) -> Result<String, String> {
+        let c_key =
+            CString::new(key).map_err(|_| "property key contains interior NUL byte".to_string())?;
+        self.with_host(app, move |raw| unsafe {
+            let mut needed: usize = 0;
+            let probe = ffi::scite_host_get_property(
+                raw,
+                c_key.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            );
+            call_checked(raw, probe)?;
+            if needed == 0 {
+                return Ok(String::new());
+            }
+            if needed > MAX_PROPERTY_VALUE_BYTES {
+                return Err(format!(
+                    "property value exceeds {MAX_PROPERTY_VALUE_BYTES}-byte limit ({needed} bytes)"
+                ));
+            }
+            let mut buf = vec![0u8; needed];
+            let status = ffi::scite_host_get_property(
+                raw,
+                c_key.as_ptr(),
+                buf.as_mut_ptr() as *mut std::ffi::c_char,
+                buf.len(),
+                &mut needed,
+            );
+            call_checked(raw, status)?;
+            if let Some(nul) = buf.iter().position(|&b| b == 0) {
+                buf.truncate(nul);
+            }
+            Ok(String::from_utf8_lossy(&buf).into_owned())
+        })
+    }
+
     pub fn toggle_output(&self, app: &AppHandle) -> Result<bool, String> {
-        let show = {
-            let mut snap = self
-                .snapshot
-                .lock()
-                .map_err(|_| "snapshot mutex poisoned".to_string())?;
-            snap.chrome.show_output = !snap.chrome.show_output;
-            snap.chrome.show_output
-        };
-        let chrome = self.snapshot().chrome;
-        let _ = app.emit("scite-chrome-visibility", &chrome);
-        if !show {
-            let _ = self.with_host(app, |raw| {
-                unsafe {
-                    call_checked(raw, ffi::scite_host_focus_pane(raw, ScitePane::Editor))
-                }
-            });
+        self.with_host(app, |raw| unsafe {
+            call_checked(
+                raw,
+                ffi::scite_host_execute_command_id(raw, crate::menu::IDM_TOGGLEOUTPUT),
+            )
+        })?;
+        Ok(self.snapshot().chrome.show_output)
+    }
+
+    pub fn toggle_split_vertical(&self, app: &AppHandle) -> Result<bool, String> {
+        self.with_host(app, |raw| unsafe {
+            call_checked(
+                raw,
+                ffi::scite_host_execute_command_id(raw, crate::menu::IDM_SPLITVERTICAL),
+            )
+        })?;
+        Ok(self.snapshot().chrome.output_split_vertical)
+    }
+
+    pub fn get_ui_prefs(&self, app: &AppHandle) -> Result<UiPrefs, String> {
+        self.with_host(app, |raw| unsafe {
+            let mut prefs = ffi::SciteUiPrefs::default();
+            call_checked(raw, ffi::scite_host_get_ui_prefs(raw, &mut prefs))?;
+            Ok(UiPrefs::from(prefs))
+        })
+    }
+
+    pub fn set_indentation(
+        &self,
+        app: &AppHandle,
+        tab_width: i32,
+        indent_size: i32,
+        use_tabs: bool,
+    ) -> Result<UiPrefs, String> {
+        if !(1..=64).contains(&tab_width) || !(1..=64).contains(&indent_size) {
+            return Err("tab width and indent size must be between 1 and 64".to_string());
         }
-        Ok(show)
+        let prefs = self.with_host(app, move |raw| unsafe {
+            call_checked(
+                raw,
+                ffi::scite_host_set_indentation(raw, tab_width, indent_size, use_tabs),
+            )?;
+            let mut out = ffi::SciteUiPrefs::default();
+            call_checked(raw, ffi::scite_host_get_ui_prefs(raw, &mut out))?;
+            Ok(UiPrefs::from(out))
+        })?;
+        let _ = app.emit("scite-ui-prefs-changed", &prefs);
+        Ok(prefs)
+    }
+
+    pub fn set_output_size(
+        &self,
+        app: &AppHandle,
+        vertical_split: bool,
+        size_px: i32,
+    ) -> Result<(), String> {
+        if !(40..=65536).contains(&size_px) {
+            return Err("output size must be between 40 and 65536".to_string());
+        }
+        self.with_host(app, move |raw| unsafe {
+            call_checked(
+                raw,
+                ffi::scite_host_set_output_size(raw, vertical_split, size_px),
+            )
+        })
     }
 
     /// Detach views (removing KVO/notification observers) and destroy `SciteHost`.
@@ -318,7 +487,7 @@ impl HostManager {
                 })
                 .is_ok()
             {
-                let _ = rx.recv();
+                let _ = rx.recv_timeout(Duration::from_secs(5));
             }
         }
     }
@@ -340,6 +509,10 @@ impl HostManager {
     }
 }
 
+fn decode_status(raw: i32) -> SciteStatus {
+    SciteStatus::try_from(raw).unwrap_or(SciteStatus::ErrInternal)
+}
+
 pub unsafe fn read_last_error(raw: *const SciteHost) -> String {
     let ptr = ffi::scite_host_last_error(raw);
     if ptr.is_null() {
@@ -349,7 +522,8 @@ pub unsafe fn read_last_error(raw: *const SciteHost) -> String {
     }
 }
 
-pub unsafe fn call_checked(raw: *mut SciteHost, status: SciteStatus) -> Result<(), String> {
+pub unsafe fn call_checked(raw: *mut SciteHost, raw_status: i32) -> Result<(), String> {
+    let status = decode_status(raw_status);
     if status == SciteStatus::Ok {
         Ok(())
     } else {
@@ -364,7 +538,10 @@ pub unsafe fn set_pane_rect_raw(
     rect: SciteRect,
     visible: bool,
 ) -> Result<(), String> {
-    call_checked(raw, ffi::scite_host_set_pane_rect(raw, pane, &rect, visible))
+    call_checked(
+        raw,
+        ffi::scite_host_set_pane_rect(raw, pane as i32, &rect, visible),
+    )
 }
 
 #[cfg(test)]

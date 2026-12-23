@@ -30,6 +30,7 @@ pub fn build_scite_rect(
     viewport_w: f64,
     viewport_h: f64,
 ) -> Result<SciteRect, String> {
+    const MAX_COORD: f64 = 65536.0;
     for (label, val) in [
         ("x", x),
         ("y", y),
@@ -40,6 +41,11 @@ pub fn build_scite_rect(
     ] {
         if !val.is_finite() {
             return Err(format!("pane rect field '{label}' must be finite"));
+        }
+        if val.abs() > MAX_COORD {
+            return Err(format!(
+                "pane rect field '{label}' exceeds maximum allowed bound ({MAX_COORD})"
+            ));
         }
     }
     if width < 0.0 || height < 0.0 || viewport_w < 0.0 || viewport_h < 0.0 {
@@ -78,5 +84,7 @@ mod tests {
         assert!(build_scite_rect(0.0, 0.0, -1.0, 100.0, 800.0, 600.0).is_err());
         assert!(build_scite_rect(f64::NAN, 0.0, 100.0, 100.0, 800.0, 600.0).is_err());
         assert!(build_scite_rect(0.0, f64::INFINITY, 100.0, 100.0, 800.0, 600.0).is_err());
+        assert!(build_scite_rect(0.0, 0.0, 70000.0, 100.0, 800.0, 600.0).is_err());
+        assert!(build_scite_rect(-70000.0, 0.0, 100.0, 100.0, 800.0, 600.0).is_err());
     }
 }

@@ -89,6 +89,16 @@ typedef struct SciteKeyValue {
   const char *value;
 } SciteKeyValue;
 
+typedef struct SciteUiPrefs {
+  int32_t tab_width;
+  int32_t indent_size;
+  bool use_tabs;
+  bool split_vertical;
+  bool show_output;
+  int32_t output_height; /* Bottom split size (px), 0 if unset */
+  int32_t output_width;  /* Right split size (px), 0 if unset */
+} SciteUiPrefs;
+
 /* 1. Lifecycle */
 SciteStatus scite_host_create(const SciteHostConfig *config, SciteHost **out_host);
 SciteStatus scite_host_attach(SciteHost *host, const ScitePlatformWindow *window);
@@ -117,6 +127,7 @@ SciteStatus scite_host_activate_buffer(SciteHost *host, int32_t index);
 SciteStatus scite_host_execute_command_id(SciteHost *host, int32_t idm_cmd_id);
 SciteStatus scite_host_run_tool_index(SciteHost *host, int32_t tool_index);
 SciteStatus scite_host_stop_execute(SciteHost *host);
+SciteStatus scite_host_compile_and_run(SciteHost *host);
 SciteStatus scite_host_set_language(SciteHost *host, const char *language_name);
 
 /* Restricted escape hatch: internal Rust / Compatibility Suite only.
@@ -131,6 +142,11 @@ SciteStatus scite_host_replace_text(SciteHost *host, const SciteFindParams *para
 SciteStatus scite_host_find_in_files(SciteHost *host, const SciteFindInFilesParams *params);
 SciteStatus scite_host_goto_line(SciteHost *host, int64_t line_1based);
 SciteStatus scite_host_set_tab_size(SciteHost *host, int32_t tab_width, bool use_tabs);
+SciteStatus scite_host_set_indentation(SciteHost *host, int32_t tab_width,
+                                       int32_t indent_size, bool use_tabs);
+SciteStatus scite_host_set_output_size(SciteHost *host, bool vertical_split,
+                                       int32_t size_px);
+SciteStatus scite_host_get_ui_prefs(SciteHost *host, SciteUiPrefs *out_prefs);
 SciteStatus scite_host_set_parameters(SciteHost *host, const SciteKeyValue *pairs, size_t count);
 
 /* 6. Properties & localization pull (writes UTF-8 NUL-terminated; returns required size) */

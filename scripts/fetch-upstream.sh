@@ -30,18 +30,18 @@ if [ -n "${UPSTREAM_VENDOR_DIR:-}" ]; then
   VENDOR_DIR="$UPSTREAM_VENDOR_DIR"
 else
   MANIFEST_VENDOR_DIR=$(python3 -c '
-import json, sys
+import json, pathlib, sys
 with open(sys.argv[1], "r", encoding="utf-8") as f:
     data = json.load(f)
 v = data.get("vendorDir", "third_party")
 if not isinstance(v, str) or not v:
     raise SystemExit("invalid vendorDir in manifest")
+p = pathlib.PurePosixPath(v)
+if v.startswith("/") or "\\" in v or ".." in p.parts:
+    raise SystemExit(f"unsafe vendorDir in manifest: {v!r}")
 print(v)
 ' "$MANIFEST_PATH")
-  case "$MANIFEST_VENDOR_DIR" in
-    /*) VENDOR_DIR="$MANIFEST_VENDOR_DIR" ;;
-    *)  VENDOR_DIR="$REPO_ROOT/$MANIFEST_VENDOR_DIR" ;;
-  esac
+  VENDOR_DIR="$REPO_ROOT/$MANIFEST_VENDOR_DIR"
 fi
 
 CACHE_DIR="${UPSTREAM_CACHE_DIR:-$VENDOR_DIR/.cache}"
@@ -70,8 +70,8 @@ for name, meta in components.items():
     sha = meta.get("sha256", "")
     if not isinstance(archive, str) or not name_re.match(archive) or archive in (".", ".."):
         raise SystemExit(f"invalid archive name for {name}: {archive!r}")
-    if not isinstance(url, str) or not url or "\t" in url or "\n" in url or "\r" in url:
-        raise SystemExit(f"invalid url for {name}: {url!r}")
+    if not isinstance(url, str) or not url.startswith("https://") or "\t" in url or "\n" in url or "\r" in url:
+        raise SystemExit(f"invalid url for {name}: must start with https:// (got {url!r})")
     if not isinstance(sha, str) or not sha_re.match(sha):
         raise SystemExit(f"invalid sha256 for {name}: {sha!r}")
     print(f"{name}\t{archive}\t{url}\t{sha}")
@@ -94,7 +94,7 @@ while IFS="$TAB" read -r name archive url expected_sha; do
   else
     tmp_archive="$TMP_DIR/$archive.part"
     echo "downloading: $name ($archive)"
-    curl -fsSL "$url" -o "$tmp_archive"
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -- "$url" -o "$tmp_archive"
     actual_sha=$(compute_sha256 "$tmp_archive")
     if [ "$actual_sha" != "$expected_sha" ]; then
       rm -f "$tmp_archive"

@@ -2,12 +2,19 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "ILexer.h"
 #include "Lexilla.h"
@@ -21,6 +28,38 @@ const GUI::gui_char appName[] = GUI_TEXT("SciTE++");
 namespace scite_host {
 
 namespace {
+
+constexpr const char *kSavedPrefsFilename = "scitepp_state.properties";
+constexpr int32_t kMinOutputSizePx = 40;
+constexpr int32_t kMaxOutputSizePx = 65536;
+
+bool is_allowed_pref_key(std::string_view key) {
+  return key == "line.margin.visible" || key == "view.whitespace" ||
+         key == "view.eol" || key == "view.indentation.guides" ||
+         key == "margin.width" || key == "fold.margin.width" ||
+         key == "wrap" || key == "output.wrap" ||
+         key == "split.vertical" || key == "output.initial.hide" ||
+         key == "output.vertical.size" || key == "output.horizontal.size" ||
+         key == "tabsize" || key == "indent.size" || key == "use.tabs";
+}
+
+bool parse_strict_int(std::string_view s, int32_t &out) {
+  if (s.empty() || s.size() > 10) {
+    return false;
+  }
+  int64_t val = 0;
+  for (char ch : s) {
+    if (ch < '0' || ch > '9') {
+      return false;
+    }
+    val = val * 10 + (ch - '0');
+    if (val > kMaxOutputSizePx) {
+      return false;
+    }
+  }
+  out = static_cast<int32_t>(val);
+  return true;
+}
 
 std::string strip_mnemonic(std::string_view s) {
   std::string out;
@@ -53,6 +92,80 @@ const char *eol_mode_string(SA::EndOfLine eol) noexcept {
   }
 }
 
+constexpr size_t kMaxLanguageNameLen = 64;
+constexpr int32_t kMinTabWidth = 1;
+constexpr int32_t kMaxTabWidth = 64;
+constexpr size_t kMaxParameterPairs = 256;
+constexpr size_t kMaxLastJobOutputBytes = 4 * 1024 * 1024;
+constexpr size_t kMaxJobOutputPaneBytes = 8 * 1024 * 1024;
+constexpr char kJobOutputTruncatedMsg[] = "\n>Output truncated after 8 MiB\n";
+
+bool is_allowed_language_name(std::string_view name) noexcept {
+  if (name.empty() || name.size() > kMaxLanguageNameLen) {
+    return false;
+  }
+  for (unsigned char ch : name) {
+    const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                    (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ||
+                    ch == '+' || ch == '-';
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool is_chrome_command(int32_t cmd_id) noexcept {
+  switch (cmd_id) {
+  case IDM_SPLITVERTICAL:
+  case IDM_VIEWTOOLBAR:
+  case IDM_TOGGLEOUTPUT:
+  case IDM_VIEWTABBAR:
+  case IDM_VIEWSTATUSBAR:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool is_tab_list_command(int32_t cmd_id) noexcept {
+  if (cmd_id >= IDM_BUFFER && cmd_id < IDM_IMPORT) {
+    return true;
+  }
+  if (cmd_id >= IDM_MRUFILE && cmd_id < IDM_TOOLS) {
+    return true;
+  }
+  switch (cmd_id) {
+  case IDM_NEW:
+  case IDM_CLOSE:
+  case IDM_CLOSEALL:
+  case IDM_NEXTFILE:
+  case IDM_PREVFILE:
+  case IDM_NEXTFILESTACK:
+  case IDM_PREVFILESTACK:
+  case IDM_MOVETABRIGHT:
+  case IDM_MOVETABLEFT:
+  case IDM_READONLY:
+  case IDM_OPENLOCALPROPERTIES:
+  case IDM_OPENUSERPROPERTIES:
+  case IDM_OPENGLOBALPROPERTIES:
+  case IDM_OPENABBREVPROPERTIES:
+  case IDM_OPENLUAEXTERNALFILE:
+  case IDM_OPENDIRECTORYPROPERTIES:
+    return true;
+  default:
+    return false;
+  }
+}
+
+struct ScopedBoolFlag {
+  bool &flag;
+  explicit ScopedBoolFlag(bool &f) noexcept : flag(f) { flag = true; }
+  ~ScopedBoolFlag() { flag = false; }
+  ScopedBoolFlag(const ScopedBoolFlag &) = delete;
+  ScopedBoolFlag &operator=(const ScopedBoolFlag &) = delete;
+};
+
 SciteStatus check_host_and_thread(SciteHost *host) noexcept {
   if (!host || !host->impl) {
     return SCITE_ERR_INVALID_ARG;
@@ -79,6 +192,7 @@ SciteStatus guarded_call(SciteHost *host, Fn &&fn) noexcept {
     return check;
   }
   try {
+    host->impl->backend().drain_main_thread_tasks(0);
     host->impl->set_last_error({});
     const SciteStatus st = fn(*host->impl);
     if (st != SCITE_OK) {
@@ -99,6 +213,8 @@ SciTEHostImpl::SciTEHostImpl(const SciteHostConfig &config,
                              Extension *ext)
     : SciTEBase(ext),
       backend_(std::move(backend)),
+      job_alive_(std::make_shared<std::atomic<bool>>(true)),
+      job_runner_(std::make_unique<PosixJobRunner>()),
       on_event_(config.on_event),
       user_data_(config.user_data),
       config_default_home_(config.default_home_utf8 ? config.default_home_utf8
@@ -108,6 +224,15 @@ SciTEHostImpl::SciTEHostImpl(const SciteHostConfig &config,
 }
 
 SciTEHostImpl::~SciTEHostImpl() {
+  if (job_alive_) {
+    job_alive_->store(false, std::memory_order_release);
+  }
+  ++active_job_id_;
+  pending_after_success_.reset();
+  if (job_runner_) {
+    job_runner_->stop();
+    job_runner_.reset();
+  }
   for (auto &buf : buffers.buffers) {
     buf.CancelLoad();
   }
@@ -165,6 +290,14 @@ void SciTEHostImpl::emit_error(SciteStatus code, const char *message) noexcept {
 void SciTEHostImpl::emit_focus_changed(ScitePane pane) noexcept {
   SciteEvent ev = make_event(SCITE_EV_FOCUS_CHANGED);
   ev.data.focused_pane = pane;
+  emit_event(ev);
+}
+
+void SciTEHostImpl::emit_job_state_changed(bool running,
+                                           const char *label) noexcept {
+  SciteEvent ev = make_event(SCITE_EV_JOB_STATE_CHANGED);
+  ev.data.job_state.running = running;
+  ev.data.job_state.command_label = label ? label : "";
   emit_event(ev);
 }
 
@@ -230,11 +363,12 @@ void SciTEHostImpl::maybe_emit_cursor_status() noexcept {
 }
 
 void SciTEHostImpl::emit_chrome_visibility() {
+  last_output_visible_ = heightOutput > 0;
   SciteEvent ev = make_event(SCITE_EV_CHROME_VISIBILITY);
   ev.data.chrome_visibility.show_toolbar = tbVisible;
   ev.data.chrome_visibility.show_tabbar = tabVisible;
   ev.data.chrome_visibility.show_statusbar = sbVisible;
-  ev.data.chrome_visibility.show_output = heightOutput > 0;
+  ev.data.chrome_visibility.show_output = last_output_visible_;
   ev.data.chrome_visibility.output_split_vertical = splitVertical;
   emit_event(ev);
 }
@@ -244,13 +378,16 @@ void SciTEHostImpl::emit_tab_list_changed() {
   std::vector<std::string> paths;
   std::vector<SciteTabInfo> items;
 
-  const BufferIndex count = buffers.lengthVisible > 0 ? buffers.lengthVisible : 0;
-  titles.reserve(static_cast<size_t>(count));
-  paths.reserve(static_cast<size_t>(count));
-  items.reserve(static_cast<size_t>(count));
+  const BufferIndex raw_count =
+      buffers.lengthVisible > 0 ? buffers.lengthVisible : 0;
+  const size_t count =
+      std::min(static_cast<size_t>(raw_count), buffers.buffers.size());
+  titles.reserve(count);
+  paths.reserve(count);
+  items.reserve(count);
 
-  for (BufferIndex i = 0; i < count; ++i) {
-    const Buffer &buf = buffers.buffers[static_cast<size_t>(i)];
+  for (size_t i = 0; i < count; ++i) {
+    const Buffer &buf = buffers.buffers[i];
     if (buf.file.IsUntitled()) {
       titles.push_back("Untitled");
       paths.emplace_back();
@@ -259,7 +396,7 @@ void SciTEHostImpl::emit_tab_list_changed() {
       paths.push_back(buf.file.AsUTF8());
     }
     SciteTabInfo info{};
-    info.index = i;
+    info.index = static_cast<int32_t>(i);
     info.title = titles.back().c_str();
     info.file_path = paths.back().c_str();
     info.dirty = buf.isDirty;
@@ -334,13 +471,18 @@ bool SciTEHostImpl::initialise() {
   // still override propsPlatform).
   propsPlatform.Set("session.bookmarks", "1");
   propsPlatform.Set("session.folds", "1");
+  // Disable untrusted per-directory SciTE.properties by default (overridable
+  // in SciTEGlobal.properties / SciTEUser.properties); see EXC-005.
+  propsPlatform.Set("properties.local.enable", "0");
   ReadEnvironment();
   ReadGlobalPropFile();
+  load_saved_prefs_into_props();
   CreateBuffers();
   ReadAbbrevPropFile();
   ReadPropertiesInitial();
   InitialiseBuffers();
   ReadProperties();
+  SetIndentSettings();
   UIAvailable();
 
   // Note: SciTEBase::SciTEBase(ext) already ran; ensure buffers[0] is marked opened.
@@ -348,9 +490,91 @@ bool SciTEHostImpl::initialise() {
     buf->CompleteLoading();
   }
   initialised_ = true;
+  CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return true;
+}
+
+void SciTEHostImpl::replay_initial_state() {
+  if (!initialised_) {
+    return;
+  }
+  CheckMenus();
+  sync_extra_menu_states();
+  for (const auto &[item_id, state] : menu_states_) {
+    emit_menu_state(item_id, state);
+  }
+  emit_chrome_visibility();
+  emit_tab_list_changed();
+  emit_active_buffer_changed();
+}
+
+void SciTEHostImpl::sync_extra_menu_states() {
+  if (!wEditor.CanCall()) {
+    return;
+  }
+  const SA::EndOfLine eol = wEditor.EOLMode();
+  CheckAMenuItem(IDM_EOL_CRLF, eol == SA::EndOfLine::CrLf);
+  CheckAMenuItem(IDM_EOL_CR, eol == SA::EndOfLine::Cr);
+  CheckAMenuItem(IDM_EOL_LF, eol == SA::EndOfLine::Lf);
+
+  const Buffer *buf = CurrentBufferConst();
+  const UniMode mode = buf ? buf->unicodeMode : UniMode::uni8Bit;
+  CheckAMenuItem(IDM_ENCODING_DEFAULT, mode == UniMode::uni8Bit);
+  CheckAMenuItem(IDM_ENCODING_UCS2BE, mode == UniMode::uni16BE);
+  CheckAMenuItem(IDM_ENCODING_UCS2LE, mode == UniMode::uni16LE);
+  CheckAMenuItem(IDM_ENCODING_UTF8, mode == UniMode::utf8);
+  CheckAMenuItem(IDM_ENCODING_UCOOKIE, mode == UniMode::cookie);
+
+  if (languageMenu.empty()) {
+    return;
+  }
+  std::string ext_target;
+  if (buf && !buf->overrideExtension.empty()) {
+    const std::string &ov = buf->overrideExtension;
+    const size_t dot = ov.rfind('.');
+    ext_target = to_lower_ascii(dot == std::string::npos ? ov : ov.substr(dot + 1));
+  } else if (buf && !buf->file.IsUntitled()) {
+    ext_target = to_lower_ascii(buf->file.Extension().AsUTF8());
+  }
+  const std::string active_lexer = to_lower_ascii(wEditor.LexerLanguage());
+
+  size_t matched = languageMenu.size();
+  if (!ext_target.empty()) {
+    for (size_t i = 0; i < languageMenu.size(); ++i) {
+      if (to_lower_ascii(languageMenu[i].extension) == ext_target) {
+        matched = i;
+        break;
+      }
+    }
+  }
+  if (matched == languageMenu.size() &&
+      (active_lexer.empty() || active_lexer == "null")) {
+    for (size_t i = 0; i < languageMenu.size(); ++i) {
+      const std::string menu_ext = to_lower_ascii(languageMenu[i].extension);
+      if (menu_ext == "txt") {
+        matched = i;
+        break;
+      }
+    }
+  }
+  if (matched == languageMenu.size() && !active_lexer.empty()) {
+    for (size_t i = 0; i < languageMenu.size(); ++i) {
+      const std::string menu_ext = to_lower_ascii(languageMenu[i].extension);
+      if (!menu_ext.empty() &&
+          to_lower_ascii(props.GetNewExpandString("lexer.", "x." + menu_ext)) ==
+              active_lexer) {
+        matched = i;
+        break;
+      }
+    }
+  }
+
+  for (size_t i = 0; i < languageMenu.size(); ++i) {
+    CheckAMenuItem(IDM_LANGUAGE + static_cast<int>(i), i == matched);
+  }
 }
 
 void SciTEHostImpl::scintilla_notify_trampoline(void *ctx,
@@ -389,6 +613,8 @@ void SciTEHostImpl::Notify(SCNotification *notification) {
 
 SciteStatus SciTEHostImpl::new_buffer() {
   New();
+  CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return SCITE_OK;
@@ -399,6 +625,17 @@ SciteStatus SciTEHostImpl::open_path(const char *path_utf8) {
     set_last_error("path_utf8 must not be empty");
     return SCITE_ERR_INVALID_ARG;
   }
+#if !defined(_WIN32)
+  struct stat st {};
+  if (::stat(path_utf8, &st) != 0) {
+    set_last_error(std::string("file does not exist: ") + path_utf8);
+    return SCITE_ERR_IO;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    set_last_error(std::string("path is not a regular file: ") + path_utf8);
+    return SCITE_ERR_IO;
+  }
+#endif
   const FilePath fp(GUI::StringFromUTF8(path_utf8));
   if (!fp.Exists()) {
     set_last_error(std::string("file does not exist: ") + path_utf8);
@@ -410,6 +647,8 @@ SciteStatus SciTEHostImpl::open_path(const char *path_utf8) {
     set_last_error(std::string("failed to open file: ") + path_utf8);
     return SCITE_ERR_IO;
   }
+  CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return SCITE_OK;
@@ -449,8 +688,71 @@ SciteStatus SciTEHostImpl::save_as_path(const char *path_utf8) {
   }
   wEditor.SetSavePoint();
   ReadProperties();
+  CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::save_copy(const char *path_utf8) {
+  if (!path_utf8 || path_utf8[0] == '\0') {
+    set_last_error("path_utf8 must not be empty");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const FilePath dest(GUI::StringFromUTF8(path_utf8));
+  if (!SaveBuffer(dest, sfSynchronous)) {
+    set_last_error(std::string("failed to save copy: ") + path_utf8);
+    return SCITE_ERR_IO;
+  }
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::export_as(int32_t raw_format,
+                                     const char *path_utf8) {
+  if (!path_utf8 || path_utf8[0] == '\0') {
+    set_last_error("path_utf8 must not be empty");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  switch (raw_format) {
+  case SCITE_EXPORT_HTML:
+  case SCITE_EXPORT_PDF:
+  case SCITE_EXPORT_RTF:
+  case SCITE_EXPORT_TEX:
+  case SCITE_EXPORT_XML:
+    break;
+  default:
+    set_last_error("invalid SciteExportFormat");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const FilePath dest(GUI::StringFromUTF8(path_utf8));
+  save_failed_ = false;
+  {
+    ScopedBoolFlag capture(capturing_save_failure_);
+    switch (raw_format) {
+    case SCITE_EXPORT_HTML:
+      SaveToHTML(dest);
+      break;
+    case SCITE_EXPORT_PDF:
+      SaveToPDF(dest);
+      break;
+    case SCITE_EXPORT_RTF:
+      SaveToRTF(dest);
+      break;
+    case SCITE_EXPORT_TEX:
+      SaveToTEX(dest);
+      break;
+    case SCITE_EXPORT_XML:
+      SaveToXML(dest);
+      break;
+    default:
+      break;
+    }
+  }
+  if (save_failed_ || !dest.Exists()) {
+    set_last_error(std::string("failed to export file: ") + path_utf8);
+    return SCITE_ERR_IO;
+  }
   return SCITE_OK;
 }
 
@@ -459,7 +761,12 @@ SciteStatus SciTEHostImpl::close_buffer(int32_t index) {
     set_last_error("buffer index out of range");
     return SCITE_ERR_INVALID_ARG;
   }
-  CloseTab(index);
+  {
+    ScopedBoolFlag sync_save(saving_synchronously_);
+    CloseTab(index);
+  }
+  CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
   return SCITE_OK;
@@ -471,7 +778,120 @@ SciteStatus SciTEHostImpl::activate_buffer(int32_t index) {
     return SCITE_ERR_INVALID_ARG;
   }
   SetDocumentAt(index);
+  CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
+  emit_active_buffer_changed();
+  return SCITE_OK;
+}
+
+bool SciTEHostImpl::is_valid_command_id(int32_t cmd_id) const noexcept {
+  if (cmd_id <= 0) {
+    return false;
+  }
+  // File
+  if ((cmd_id >= IDM_NEW && cmd_id <= IDM_SAVE) ||
+      (cmd_id >= IDM_SAVEAS && cmd_id <= IDM_ALLOWACCESS) ||
+      (cmd_id >= IDM_PRINTSETUP && cmd_id <= IDM_SAVESESSION) ||
+      cmd_id == IDM_QUIT ||
+      (cmd_id >= IDM_ENCODING_DEFAULT && cmd_id <= IDM_ENCODING_UCOOKIE)) {
+    return true;
+  }
+  // Edit
+  if ((cmd_id >= IDM_UNDO && cmd_id <= IDM_LINEREVERSE) ||
+      (cmd_id >= IDM_GOTO && cmd_id <= IDM_BOOKMARK_SELECT_ALL) ||
+      (cmd_id >= IDM_MATCHBRACE && cmd_id <= IDM_EXPAND_ENSURECHILDRENVISIBLE) ||
+      (cmd_id >= IDM_UPRCASE && cmd_id <= IDM_DUPLICATE) ||
+      cmd_id == IDM_INCSEARCH ||
+      (cmd_id >= IDM_ENTERSELECTION && cmd_id <= IDM_FILTER) ||
+      (cmd_id >= IDM_PREVMATCHPPC && cmd_id <= IDM_SELECTTONEXTMATCHPPC)) {
+    return true;
+  }
+  // Tools
+  if ((cmd_id >= IDM_COMPILE && cmd_id <= IDM_STOPEXECUTE) ||
+      (cmd_id >= IDM_NEXTMSG && cmd_id <= IDM_CLEAN) ||
+      (cmd_id >= IDM_MACRORECORD && cmd_id <= IDM_MACROLIST)) {
+    return true;
+  }
+  // Options
+  if ((cmd_id >= IDM_SPLITVERTICAL && cmd_id <= IDM_READONLY) ||
+      cmd_id == IDM_CLEAROUTPUT || cmd_id == IDM_SWITCHPANE ||
+      (cmd_id >= IDM_EOL_CRLF && cmd_id <= IDM_EOL_CONVERT) ||
+      cmd_id == IDM_TABSIZE || cmd_id == IDM_MONOFONT ||
+      (cmd_id >= IDM_OPENLOCALPROPERTIES &&
+       cmd_id <= IDM_OPENDIRECTORYPROPERTIES)) {
+    return true;
+  }
+  // Buffers
+  if ((cmd_id >= IDM_PREVFILE && cmd_id <= IDM_SAVEALL) ||
+      (cmd_id >= IDM_PREVFILESTACK && cmd_id <= IDM_MOVETABLEFT)) {
+    return true;
+  }
+  // Help
+  if (cmd_id >= IDM_HELP && cmd_id <= IDM_HELP_SCITE) {
+    return true;
+  }
+  // Dynamic ranges with strict bounds checks against live containers.
+  if (cmd_id >= fileStackCmdID && cmd_id < fileStackCmdID + fileStackMax) {
+    return true;
+  }
+  if (cmd_id >= IDM_TOOLS && cmd_id < IDM_TOOLS + toolMax) {
+    return true;
+  }
+  if (cmd_id >= bufferCmdID && cmd_id < bufferCmdID + bufferMax) {
+    const size_t buf_idx = static_cast<size_t>(cmd_id - bufferCmdID);
+    const size_t live_count =
+        buffers.lengthVisible > 0
+            ? std::min(static_cast<size_t>(buffers.lengthVisible),
+                       buffers.buffers.size())
+            : 0;
+    return buf_idx < live_count;
+  }
+  if (cmd_id >= importCmdID && cmd_id < importCmdID + importMax) {
+    return true;
+  }
+  if (cmd_id >= IDM_LANGUAGE && cmd_id < IDM_LANGUAGE + maxLanguages) {
+    const size_t lang_idx = static_cast<size_t>(cmd_id - IDM_LANGUAGE);
+    return lang_idx < languageMenu.size();
+  }
+  return false;
+}
+
+SciteStatus SciTEHostImpl::execute_command_id(int32_t idm_cmd_id) {
+  if (!is_valid_command_id(idm_cmd_id)) {
+    set_last_error("invalid or out-of-range IDM command ID");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  if (idm_cmd_id == IDM_SPLITVERTICAL) {
+    const GUI::Rectangle rc = GetClientRectangle();
+    if (rc.Width() <= 0 || rc.Height() <= 0) {
+      // Avoid division by zero inside upstream SciTEBase::MenuCommand.
+      splitVertical = !splitVertical;
+      heightOutput = NormaliseSplit(heightOutput);
+      CheckMenus();
+      emit_chrome_visibility();
+      return SCITE_OK;
+    }
+  }
+  const bool needs_sync_save =
+      idm_cmd_id == IDM_CLOSE || idm_cmd_id == IDM_CLOSEALL ||
+      idm_cmd_id == IDM_COMPILE || idm_cmd_id == IDM_BUILD ||
+      idm_cmd_id == IDM_CLEAN || idm_cmd_id == IDM_GO;
+  if (needs_sync_save) {
+    ScopedBoolFlag sync_save(saving_synchronously_);
+    MenuCommand(idm_cmd_id, 0);
+  } else {
+    MenuCommand(idm_cmd_id, 0);
+  }
+  persist_pref_after_command(idm_cmd_id);
+  CheckMenus();
+  sync_extra_menu_states();
+  if (is_chrome_command(idm_cmd_id)) {
+    emit_chrome_visibility();
+  }
+  if (is_tab_list_command(idm_cmd_id)) {
+    emit_tab_list_changed();
+  }
   emit_active_buffer_changed();
   return SCITE_OK;
 }
@@ -483,23 +903,24 @@ SciteStatus SciTEHostImpl::reload_properties() {
   localiser.read = false;
   ReadEnvironment();
   ReadGlobalPropFile();
+  load_saved_prefs_into_props();
   ReadAbbrevPropFile();
   ReadPropertiesInitial();
   ReadLocalPropFile();
   ReadDirectoryPropFile();
   ReadProperties();
+  SetIndentSettings();
   wEditor.ColouriseAll();
+  CheckMenus();
+  sync_extra_menu_states();
   emit_active_buffer_changed();
   return SCITE_OK;
 }
 
-SciteStatus SciTEHostImpl::get_property(const char *key_utf8, char *out_buf,
-                                        size_t cap, size_t *out_needed) {
-  if (!key_utf8 || !out_needed) {
-    set_last_error("key_utf8 and out_needed must not be null");
-    return SCITE_ERR_INVALID_ARG;
-  }
-  const std::string val = props.GetExpandedString(key_utf8);
+SciteStatus SciTEHostImpl::copy_utf8_result(const std::string &val,
+                                            char *out_buf, size_t cap,
+                                            size_t *out_needed,
+                                            const char *too_small_msg) {
   const size_t needed = val.size() + 1;
   *out_needed = needed;
   if (!out_buf) {
@@ -510,12 +931,34 @@ SciteStatus SciTEHostImpl::get_property(const char *key_utf8, char *out_buf,
       std::memcpy(out_buf, val.data(), cap - 1);
       out_buf[cap - 1] = '\0';
     }
-    set_last_error("output buffer too small for property value");
+    set_last_error(too_small_msg);
     return SCITE_ERR_INVALID_ARG;
   }
   std::memcpy(out_buf, val.data(), val.size());
   out_buf[val.size()] = '\0';
   return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::get_property(const char *key_utf8, char *out_buf,
+                                        size_t cap, size_t *out_needed) {
+  if (!key_utf8 || !out_needed) {
+    set_last_error("key_utf8 and out_needed must not be null");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const std::string val = props.GetExpandedString(key_utf8);
+  return copy_utf8_result(val, out_buf, cap, out_needed,
+                          "output buffer too small for property value");
+}
+
+SciteStatus SciTEHostImpl::localize_string(const char *key_utf8, char *out_buf,
+                                           size_t cap, size_t *out_needed) {
+  if (!key_utf8 || !out_needed) {
+    set_last_error("key_utf8 and out_needed must not be null");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const std::string val = GUI::UTF8FromString(localiser.Text(key_utf8, true));
+  return copy_utf8_result(val, out_buf, cap, out_needed,
+                          "output buffer too small for localized string");
 }
 
 bool SciTEHostImpl::apply_language_override(const std::string &name) {
@@ -572,14 +1015,17 @@ bool SciTEHostImpl::apply_language_override(const std::string &name) {
 }
 
 SciteStatus SciTEHostImpl::set_language(const char *language_name) {
-  if (!language_name || language_name[0] == '\0') {
-    set_last_error("language_name must not be empty");
+  if (!language_name || !is_allowed_language_name(language_name)) {
+    set_last_error(
+        "language_name must be 1..64 chars matching [A-Za-z0-9._+-]");
     return SCITE_ERR_INVALID_ARG;
   }
   if (!apply_language_override(language_name)) {
     set_last_error(std::string("unknown language: ") + language_name);
     return SCITE_ERR_INVALID_ARG;
   }
+  CheckMenus();
+  sync_extra_menu_states();
   emit_active_buffer_changed();
   return SCITE_OK;
 }
@@ -744,6 +1190,303 @@ SciteStatus SciTEHostImpl::replace_text(const SciteFindParams *params,
   return SCITE_OK;
 }
 
+SciteStatus SciTEHostImpl::goto_line(int64_t line_1based) {
+  if (line_1based < 1) {
+    set_last_error("line_1based must be >= 1");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const SA::Line max_line =
+      wEditor.CanCall() ? std::max<SA::Line>(1, wEditor.LineCount()) : 1;
+  const SA::Line target_1based =
+      line_1based > static_cast<int64_t>(max_line)
+          ? max_line
+          : static_cast<SA::Line>(line_1based);
+  GotoLineEnsureVisible(target_1based - 1);
+  maybe_emit_cursor_status();
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::set_tab_size(int32_t tab_width, bool use_tabs) {
+  return set_indentation(tab_width, tab_width, use_tabs);
+}
+
+SciteStatus SciTEHostImpl::set_indentation(int32_t tab_width,
+                                           int32_t indent_size,
+                                           bool use_tabs) {
+  if (tab_width < kMinTabWidth || tab_width > kMaxTabWidth) {
+    set_last_error("tab_width must be between 1 and 64");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  if (indent_size < kMinTabWidth || indent_size > kMaxTabWidth) {
+    set_last_error("indent_size must be between 1 and 64");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  wEditor.SetTabWidth(tab_width);
+  wEditor.SetIndent(indent_size);
+  wEditor.SetUseTabs(use_tabs);
+  propsUser.Set("tabsize", std::to_string(tab_width));
+  propsUser.Set("indent.size", std::to_string(indent_size));
+  propsUser.Set("use.tabs", use_tabs ? "1" : "0");
+  record_pref_int("tabsize", tab_width);
+  record_pref_int("indent.size", indent_size);
+  record_pref_int("use.tabs", use_tabs ? 1 : 0);
+  save_persisted_prefs();
+  emit_active_buffer_changed();
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::set_output_size(bool vertical_split,
+                                           int32_t size_px) {
+  if (size_px < kMinOutputSizePx || size_px > kMaxOutputSizePx) {
+    set_last_error("output size must be between 40 and 65536");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  // Upstream SciTEProps.cxx maps output.vertical.size -> bottom split height
+  // and output.horizontal.size -> right split width.
+  if (vertical_split) {
+    saved_output_width_ = size_px;
+    propsUser.Set("output.horizontal.size", std::to_string(size_px));
+    record_pref_int("output.horizontal.size", size_px);
+  } else {
+    saved_output_height_ = size_px;
+    propsUser.Set("output.vertical.size", std::to_string(size_px));
+    record_pref_int("output.vertical.size", size_px);
+  }
+  if (vertical_split == splitVertical) {
+    previousHeightOutput = size_px;
+    if (heightOutput > 0) {
+      heightOutput = size_px;
+    }
+  }
+  save_persisted_prefs();
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::get_ui_prefs(SciteUiPrefs *out_prefs) {
+  if (!out_prefs) {
+    set_last_error("out_prefs must not be null");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const int32_t raw_tab = wEditor.CanCall() ? wEditor.TabWidth() : props.GetInt("tabsize", 8);
+  const int32_t raw_indent = wEditor.CanCall() ? wEditor.Indent() : props.GetInt("indent.size", raw_tab);
+  const int32_t eff_indent = raw_indent > 0 ? raw_indent : raw_tab;
+  out_prefs->tab_width = std::clamp(raw_tab, kMinTabWidth, kMaxTabWidth);
+  out_prefs->indent_size = std::clamp(eff_indent, kMinTabWidth, kMaxTabWidth);
+  out_prefs->use_tabs = wEditor.CanCall() ? wEditor.UseTabs() : (props.GetInt("use.tabs", 1) != 0);
+  out_prefs->split_vertical = splitVertical;
+  out_prefs->show_output = heightOutput > 0;
+  out_prefs->output_height = saved_output_height_;
+  out_prefs->output_width = saved_output_width_;
+  return SCITE_OK;
+}
+
+void SciTEHostImpl::load_saved_prefs_into_props() {
+  if (resolved_user_home_.empty()) {
+    return;
+  }
+  const std::filesystem::path prefs_path =
+      std::filesystem::path(resolved_user_home_) / kSavedPrefsFilename;
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(prefs_path, ec) || ec) {
+    return;
+  }
+  PropSetFile file_props;
+  const FilePath fp(GUI::StringFromUTF8(prefs_path.string()));
+  file_props.Read(fp, fp.Directory(), filter, nullptr, 0);
+
+  const char *key = nullptr;
+  const char *val = nullptr;
+  bool more = file_props.GetFirst(key, val);
+  while (more) {
+    if (key && val && is_allowed_pref_key(key)) {
+      int32_t num = 0;
+      if (parse_strict_int(val, num)) {
+        bool valid = true;
+        if (std::string_view(key) == "tabsize" ||
+            std::string_view(key) == "indent.size") {
+          valid = (num >= kMinTabWidth && num <= kMaxTabWidth);
+        } else if (std::string_view(key) == "output.vertical.size" ||
+                   std::string_view(key) == "output.horizontal.size") {
+          valid = (num >= kMinOutputSizePx && num <= kMaxOutputSizePx);
+        } else if (std::string_view(key) == "margin.width" ||
+                   std::string_view(key) == "fold.margin.width") {
+          valid = (num >= 0 && num <= 200);
+        } else {
+          valid = (num == 0 || num == 1);
+        }
+        if (valid) {
+          const std::string normalized = std::to_string(num);
+          saved_prefs_[key] = normalized;
+          propsUser.Set(key, normalized);
+          if (std::string_view(key) == "output.vertical.size") {
+            saved_output_height_ = num;
+          } else if (std::string_view(key) == "output.horizontal.size") {
+            saved_output_width_ = num;
+          }
+        }
+      }
+    }
+    more = file_props.GetNext(key, val);
+  }
+  if (saved_output_height_ == 0) {
+    const int32_t v = props.GetInt("output.vertical.size", 0);
+    if (v >= kMinOutputSizePx && v <= kMaxOutputSizePx) {
+      saved_output_height_ = v;
+    }
+  }
+  if (saved_output_width_ == 0) {
+    const int32_t h = props.GetInt("output.horizontal.size", 0);
+    if (h >= kMinOutputSizePx && h <= kMaxOutputSizePx) {
+      saved_output_width_ = h;
+    }
+  }
+}
+
+void SciTEHostImpl::record_pref_int(const char *key, int32_t value) {
+  if (!key || !is_allowed_pref_key(key)) {
+    return;
+  }
+  saved_prefs_[key] = std::to_string(value);
+}
+
+void SciTEHostImpl::save_persisted_prefs() {
+  if (resolved_user_home_.empty() || saved_prefs_.empty()) {
+    return;
+  }
+  try {
+    const std::filesystem::path dir(resolved_user_home_);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+      set_last_error("failed to create user settings directory");
+      return;
+    }
+    const std::filesystem::path target = dir / kSavedPrefsFilename;
+    const std::filesystem::path tmp =
+        dir / (std::string(kSavedPrefsFilename) + ".tmp");
+    FILE *fp = std::fopen(tmp.string().c_str(), "wb");
+    if (!fp) {
+      set_last_error("failed to write user settings file");
+      return;
+    }
+    std::fputs("# Managed by SciTE++ — interactive UI preferences\n", fp);
+    for (const auto &[key, val] : saved_prefs_) {
+      if (is_allowed_pref_key(key)) {
+        std::fprintf(fp, "%s=%s\n", key.c_str(), val.c_str());
+      }
+    }
+    const int flush_rc = std::fflush(fp);
+    const int close_rc = std::fclose(fp);
+    if (flush_rc != 0 || close_rc != 0) {
+      std::filesystem::remove(tmp, ec);
+      set_last_error("failed to flush user settings file");
+      return;
+    }
+#if !defined(_WIN32)
+    ::chmod(tmp.string().c_str(), 0600);
+#endif
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+      std::error_code rm_ec;
+      std::filesystem::remove(tmp, rm_ec);
+      set_last_error("failed to finalize user settings file");
+    }
+  } catch (...) {
+  }
+}
+
+void SciTEHostImpl::persist_pref_after_command(int32_t idm_cmd_id) {
+  switch (idm_cmd_id) {
+  case IDM_LINENUMBERMARGIN:
+    record_pref_int("line.margin.visible", lineNumbers ? 1 : 0);
+    propsUser.Set("line.margin.visible", lineNumbers ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  case IDM_VIEWSPACE: {
+    const bool on = wEditor.CanCall() &&
+                    wEditor.ViewWS() != SA::WhiteSpace::Invisible;
+    record_pref_int("view.whitespace", on ? 1 : 0);
+    propsUser.Set("view.whitespace", on ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_VIEWEOL: {
+    const bool on = wEditor.CanCall() && wEditor.ViewEOL();
+    record_pref_int("view.eol", on ? 1 : 0);
+    propsUser.Set("view.eol", on ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_VIEWGUIDES: {
+    const bool on = wEditor.CanCall() &&
+                    wEditor.IndentationGuides() != SA::IndentView::None;
+    record_pref_int("view.indentation.guides", on ? 1 : 0);
+    propsUser.Set("view.indentation.guides", on ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_SELMARGIN: {
+    const int32_t w = margin ? (marginWidth > 0 ? marginWidth : 16) : 0;
+    record_pref_int("margin.width", w);
+    propsUser.Set("margin.width", std::to_string(w));
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_FOLDMARGIN: {
+    const int32_t w =
+        foldMargin ? (foldMarginWidth > 0 ? foldMarginWidth : foldMarginWidthDefault) : 0;
+    record_pref_int("fold.margin.width", w);
+    propsUser.Set("fold.margin.width", std::to_string(w));
+    save_persisted_prefs();
+    break;
+  }
+  case IDM_WRAP:
+    record_pref_int("wrap", wrap ? 1 : 0);
+    propsUser.Set("wrap", wrap ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  case IDM_WRAPOUTPUT:
+    record_pref_int("output.wrap", wrapOutput ? 1 : 0);
+    propsUser.Set("output.wrap", wrapOutput ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  case IDM_SPLITVERTICAL:
+    record_pref_int("split.vertical", splitVertical ? 1 : 0);
+    propsUser.Set("split.vertical", splitVertical ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  case IDM_TOGGLEOUTPUT: {
+    const bool hidden = heightOutput <= 0;
+    record_pref_int("output.initial.hide", hidden ? 1 : 0);
+    propsUser.Set("output.initial.hide", hidden ? "1" : "0");
+    save_persisted_prefs();
+    break;
+  }
+  default:
+    break;
+  }
+}
+
+SciteStatus SciTEHostImpl::set_parameters(const SciteKeyValue *pairs,
+                                          size_t count) {
+  if (count > kMaxParameterPairs) {
+    set_last_error("parameter pair count exceeds maximum limit");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  if (count > 0 && !pairs) {
+    set_last_error("pairs must not be null when count > 0");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    if (!pairs[i].key || pairs[i].key[0] == '\0') {
+      continue;
+    }
+    const char *val = pairs[i].value ? pairs[i].value : "";
+    props.Set(pairs[i].key, val);
+  }
+  return SCITE_OK;
+}
+
 SciteStatus SciTEHostImpl::save_session(const char *path_utf8) {
   if (!path_utf8 || path_utf8[0] == '\0') {
     set_last_error("path_utf8 must not be empty");
@@ -784,8 +1527,30 @@ SciteStatus SciTEHostImpl::load_session(const char *path_utf8) {
   }
   LoadSessionFile(session_path.AsInternal());
   RestoreSession();
+  CheckMenus();
+  sync_extra_menu_states();
   emit_tab_list_changed();
   emit_active_buffer_changed();
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::request_quit(bool *out_allow_quit) {
+  if (!out_allow_quit) {
+    set_last_error("out_allow_quit must not be null");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  bool has_dirty = false;
+  const BufferIndex raw_count =
+      buffers.lengthVisible > 0 ? buffers.lengthVisible : 0;
+  const size_t count =
+      std::min(static_cast<size_t>(raw_count), buffers.buffers.size());
+  for (size_t i = 0; i < count; ++i) {
+    if (buffers.buffers[i].isDirty) {
+      has_dirty = true;
+      break;
+    }
+  }
+  *out_allow_quit = !has_dirty;
   return SCITE_OK;
 }
 
@@ -815,14 +1580,72 @@ bool SciTEHostImpl::OpenDialog(const FilePath &, const GUI::gui_string &) {
 }
 
 bool SciTEHostImpl::SaveAsDialog() {
-  return backend_ && backend_->save_dialog(this) == SCITE_OK;
+  if (!backend_) {
+    return false;
+  }
+  if (!saving_synchronously_) {
+    return backend_->save_dialog(this) == SCITE_OK;
+  }
+  const std::string suggested =
+      filePath.IsUntitled() ? "Untitled" : filePath.Name().AsUTF8();
+  std::string selected_path;
+  if (!backend_->save_path_dialog_modal(this, suggested, selected_path) ||
+      selected_path.empty()) {
+    return false;
+  }
+  const SciteStatus st = save_as_path(selected_path.c_str());
+  if (st != SCITE_OK) {
+    emit_error(st, last_error());
+    return false;
+  }
+  return true;
 }
-void SciTEHostImpl::SaveACopy() {}
-void SciTEHostImpl::SaveAsHTML() {}
-void SciTEHostImpl::SaveAsRTF() {}
-void SciTEHostImpl::SaveAsPDF() {}
-void SciTEHostImpl::SaveAsTEX() {}
-void SciTEHostImpl::SaveAsXML() {}
+void SciTEHostImpl::export_via_dialog(int32_t format, const char *ext) {
+  if (!backend_) {
+    return;
+  }
+  std::string suggested = filePath.IsUntitled() ? "Untitled" : filePath.BaseName().AsUTF8();
+  suggested += ext;
+  const SciteStatus st = backend_->save_path_dialog(
+      this, suggested, [this, format](const char *path_utf8) {
+        if (!path_utf8 || path_utf8[0] == '\0') {
+          return;
+        }
+        const SciteStatus ex_st = export_as(format, path_utf8);
+        if (ex_st != SCITE_OK) {
+          emit_error(ex_st, last_error());
+        }
+      });
+  if (st != SCITE_OK && st != SCITE_ERR_UNSUPPORTED) {
+    emit_error(st, last_error());
+  }
+}
+
+void SciTEHostImpl::SaveACopy() {
+  if (!backend_) {
+    return;
+  }
+  const std::string suggested =
+      filePath.IsUntitled() ? "Untitled-copy.txt" : filePath.Name().AsUTF8();
+  const SciteStatus st = backend_->save_path_dialog(
+      this, suggested, [this](const char *path_utf8) {
+        if (!path_utf8 || path_utf8[0] == '\0') {
+          return;
+        }
+        const SciteStatus copy_st = save_copy(path_utf8);
+        if (copy_st != SCITE_OK) {
+          emit_error(copy_st, last_error());
+        }
+      });
+  if (st != SCITE_OK && st != SCITE_ERR_UNSUPPORTED) {
+    emit_error(st, last_error());
+  }
+}
+void SciTEHostImpl::SaveAsHTML() { export_via_dialog(SCITE_EXPORT_HTML, ".html"); }
+void SciTEHostImpl::SaveAsRTF() { export_via_dialog(SCITE_EXPORT_RTF, ".rtf"); }
+void SciTEHostImpl::SaveAsPDF() { export_via_dialog(SCITE_EXPORT_PDF, ".pdf"); }
+void SciTEHostImpl::SaveAsTEX() { export_via_dialog(SCITE_EXPORT_TEX, ".tex"); }
+void SciTEHostImpl::SaveAsXML() { export_via_dialog(SCITE_EXPORT_XML, ".xml"); }
 
 FilePath SciTEHostImpl::GetDefaultDirectory() {
   return FilePath(GUI::StringFromUTF8(resolved_default_home_));
@@ -841,8 +1664,27 @@ FilePath SciTEHostImpl::GetSciteUserHome() {
 void SciTEHostImpl::Find() {}
 
 SciTEBase::MessageBoxChoice SciTEHostImpl::WindowMessageBox(
-    GUI::Window &, const GUI::gui_string &, MessageBoxStyle) {
-  return MessageBoxChoice::ok;
+    GUI::Window &, const GUI::gui_string &msg, MessageBoxStyle style) {
+  if (capturing_save_failure_) {
+    save_failed_ = true;
+    return MessageBoxChoice::ok;
+  }
+  if (!backend_) {
+    return MessageBoxChoice::ok;
+  }
+  const MessageBoxChoiceKind choice =
+      backend_->message_box(GUI::UTF8FromString(msg), style);
+  switch (choice) {
+  case MessageBoxChoiceKind::cancel:
+    return MessageBoxChoice::cancel;
+  case MessageBoxChoiceKind::yes:
+    return MessageBoxChoice::yes;
+  case MessageBoxChoiceKind::no:
+    return MessageBoxChoice::no;
+  case MessageBoxChoiceKind::ok:
+  default:
+    return MessageBoxChoice::ok;
+  }
 }
 
 void SciTEHostImpl::FindMessageBox(const std::string &, const std::string *) {}
@@ -853,12 +1695,382 @@ void SciTEHostImpl::Replace() {}
 void SciTEHostImpl::DestroyFindReplace() noexcept {}
 void SciTEHostImpl::GoLineDialog() {}
 void SciTEHostImpl::AbbrevDialog() {}
-void SciTEHostImpl::TabSizeDialog() {}
+void SciTEHostImpl::TabSizeDialog() {
+  SciteEvent ev = make_event(SCITE_EV_OPEN_CHILD_DIALOG);
+  ev.data.dialog = SCITE_DIALOG_TAB_SIZE;
+  emit_event(ev);
+}
 bool SciTEHostImpl::ParametersOpen() { return false; }
 void SciTEHostImpl::ParamGrab() {}
 bool SciTEHostImpl::ParametersDialog(bool) { return false; }
 void SciTEHostImpl::FindReplace(bool) {}
-void SciTEHostImpl::StopExecute() {}
+void SciTEHostImpl::post_task(std::function<void()> fn) {
+  if (!backend_ || !job_alive_) {
+    return;
+  }
+  std::shared_ptr<std::atomic<bool>> alive = job_alive_;
+  backend_->post_main_thread_task(
+      [alive, fn = std::move(fn)]() mutable {
+        if (!alive->load(std::memory_order_acquire)) {
+          return;
+        }
+        try {
+          fn();
+        } catch (...) {
+        }
+      });
+}
+
+void SciTEHostImpl::ensure_output_errorlist_lexer() {
+  if (!wOutput.CanCall()) {
+    return;
+  }
+  if (wOutput.LexerLanguage() != "errorlist") {
+    if (Scintilla::ILexer5 *lexer = Lexilla::MakeLexer("errorlist")) {
+      wOutput.SetILexer(lexer);
+      SetStyleFor(wOutput, "errorlist");
+    }
+  }
+}
+
+void SciTEHostImpl::colourise_output_from(SA::Position prev_len) {
+  if (!wOutput.CanCall()) {
+    return;
+  }
+  const SA::Position new_len = wOutput.Length();
+  if (new_len <= 0) {
+    return;
+  }
+  SA::Position start = 0;
+  if (prev_len > 0) {
+    const SA::Line start_line =
+        wOutput.LineFromPosition(std::min(prev_len, new_len));
+    start = wOutput.LineStart(start_line);
+  }
+  if (new_len > start) {
+    wOutput.Colourise(start, new_len);
+  }
+}
+
+void SciTEHostImpl::finish_job_execution(bool cancelled) {
+  const std::string label = current_job_label_;
+  current_job_label_.clear();
+  pending_after_success_.reset();
+  if (cancelled) {
+    jobQueue.isBuilding = false;
+  }
+  job_output_pane_bytes_ = 0;
+  job_output_truncated_ = false;
+  jobQueue.ClearJobs();
+  jobQueue.SetExecuting(false);
+  icmd_ = 0;
+  CheckMenus();
+  emit_job_state_changed(false, label.c_str());
+}
+
+void SciTEHostImpl::handle_job_exit(uint64_t job_id, const JobExitInfo &info) {
+  if (job_id != active_job_id_) {
+    return;
+  }
+
+  std::string exit_msg = ">Exit code: ";
+  if (info.exited) {
+    exit_msg += StdStringFromInteger(info.exit_code);
+  } else if (info.signaled) {
+    exit_msg += StdStringFromInteger(128 + info.term_signal);
+    exit_msg += " Signal: ";
+    exit_msg += StdStringFromInteger(info.term_signal);
+  } else {
+    exit_msg += "-1";
+  }
+  if (jobQueue.TimeCommands()) {
+    exit_msg += "    Time: ";
+    exit_msg += StdStringFromDouble(info.duration_sec, 3);
+  }
+  exit_msg.push_back('\n');
+
+  const bool success =
+      !info.cancelled && !jobQueue.Cancelled() && info.exited && info.exit_code == 0;
+
+  if ((last_job_flags_ & jobRepSelYes) ||
+      ((last_job_flags_ & jobRepSelAuto) && success)) {
+    const SA::Position cp_min = wEditor.SelectionStart();
+    wEditor.ReplaceSel(last_job_output_.c_str());
+    wEditor.SetSel(cp_min, cp_min + static_cast<SA::Position>(last_job_output_.size()));
+  }
+  last_job_output_.clear();
+
+  const SA::Position prev_len = wOutput.CanCall() ? wOutput.Length() : 0;
+  OutputAppendString(exit_msg);
+  if (wOutput.CanCall()) {
+    colourise_output_from(prev_len);
+    if (scrollOutput == 1 && original_output_end_ >= 0) {
+      wOutput.GotoPos(original_output_end_);
+    }
+  }
+
+  if (!success) {
+    jobQueue.isBuilding = false;
+    jobQueue.isBuilt = false;
+    finish_job_execution(info.cancelled || jobQueue.Cancelled());
+    return;
+  }
+
+  if (jobQueue.isBuilding) {
+    jobQueue.isBuilt = true;
+    jobQueue.isBuilding = false;
+  }
+
+  ++icmd_;
+  if (icmd_ < jobQueue.commandCurrent && icmd_ < JobQueue::commandMax &&
+      !jobQueue.jobQueue[icmd_].command.empty()) {
+    start_current_job();
+    return;
+  }
+
+  if (pending_after_success_.has_value()) {
+    Job next = std::move(*pending_after_success_);
+    pending_after_success_.reset();
+    jobQueue.ClearJobs();
+    icmd_ = 0;
+    jobQueue.AddCommand(next.command, next.directory, next.jobType, next.input,
+                        next.flags);
+    Execute();
+    return;
+  }
+
+  finish_job_execution(false);
+}
+
+void SciTEHostImpl::start_current_job() {
+  if (icmd_ >= jobQueue.commandCurrent || icmd_ >= JobQueue::commandMax) {
+    finish_job_execution(false);
+    return;
+  }
+  if (job_runner_ && job_runner_->is_running()) {
+    set_last_error("a command is already executing");
+    emit_error(SCITE_ERR_INVALID_ARG, last_error());
+    return;
+  }
+
+  const Job &job = jobQueue.jobQueue[icmd_];
+  last_job_output_.clear();
+  job_output_pane_bytes_ = 0;
+  job_output_truncated_ = false;
+  last_job_flags_ = job.flags;
+  current_job_label_ = job.command;
+
+  if (job.jobType == JobSubsystem::extension) {
+    if (extender) {
+      extender->OnExecute(job.command.c_str());
+    }
+    ++icmd_;
+    if (icmd_ < jobQueue.commandCurrent && icmd_ < JobQueue::commandMax) {
+      start_current_job();
+    } else if (pending_after_success_.has_value()) {
+      Job next = std::move(*pending_after_success_);
+      pending_after_success_.reset();
+      jobQueue.ClearJobs();
+      icmd_ = 0;
+      jobQueue.AddCommand(next.command, next.directory, next.jobType, next.input,
+                          next.flags);
+      Execute();
+    } else {
+      finish_job_execution(false);
+    }
+    return;
+  }
+
+  if (job.jobType == JobSubsystem::grep) {
+    finish_job_execution(false);
+    return;
+  }
+
+  ensure_output_errorlist_lexer();
+  if (scrollOutput && wOutput.CanCall()) {
+    wOutput.Send(SCI_GOTOPOS, wOutput.Send(SCI_GETTEXTLENGTH));
+  }
+  original_output_end_ = wOutput.CanCall() ? wOutput.Send(SCI_GETCURRENTPOS) : -1;
+
+  if (!(job.flags & jobQuiet)) {
+    std::string echo = ">";
+    echo += job.command;
+    echo.push_back('\n');
+    OutputAppendString(echo);
+  }
+
+  JobSpec spec{};
+  spec.command = job.command;
+  if (job.directory.IsSet()) {
+    spec.working_dir = job.directory.AsUTF8();
+  }
+  if (job.flags & jobHasInput) {
+    spec.stdin_data = job.input;
+  }
+  spec.merge_stderr = true;
+
+  const uint64_t job_id = ++active_job_id_;
+  const int flags = job.flags;
+  const bool capture_output =
+      (flags & (jobRepSelYes | jobRepSelAuto)) != 0;
+  JobCallbacks callbacks{};
+  callbacks.on_output = [this, job_id, flags, capture_output](std::string chunk) {
+    post_task([this, job_id, flags, capture_output,
+               chunk = std::move(chunk)]() mutable {
+      if (job_id != active_job_id_) {
+        return;
+      }
+      if (!(flags & jobQuiet) && !job_output_truncated_) {
+        const size_t remaining =
+            job_output_pane_bytes_ < kMaxJobOutputPaneBytes
+                ? (kMaxJobOutputPaneBytes - job_output_pane_bytes_)
+                : 0;
+        const SA::Position prev_len = wOutput.CanCall() ? wOutput.Length() : 0;
+        if (chunk.size() <= remaining) {
+          OutputAppendString(chunk);
+          job_output_pane_bytes_ += chunk.size();
+        } else {
+          if (remaining > 0) {
+            OutputAppendString(std::string_view(chunk.data(), remaining));
+            job_output_pane_bytes_ += remaining;
+          }
+          OutputAppendString(kJobOutputTruncatedMsg);
+          job_output_truncated_ = true;
+        }
+        colourise_output_from(prev_len);
+      }
+      if (capture_output && last_job_output_.size() < kMaxLastJobOutputBytes) {
+        const size_t room = kMaxLastJobOutputBytes - last_job_output_.size();
+        last_job_output_.append(chunk.data(), std::min(chunk.size(), room));
+      }
+    });
+  };
+  callbacks.on_exit = [this, job_id](const JobExitInfo &info) {
+    post_task([this, job_id, info]() { handle_job_exit(job_id, info); });
+  };
+
+  emit_job_state_changed(true, current_job_label_.c_str());
+
+  std::string spawn_err;
+  if (!job_runner_ || !job_runner_->start(spec, std::move(callbacks), &spawn_err)) {
+    std::string msg = ">Spawn failed: ";
+    msg += spawn_err;
+    msg.push_back('\n');
+    OutputAppendString(msg);
+    set_last_error(spawn_err);
+    jobQueue.isBuilding = false;
+    jobQueue.isBuilt = false;
+    finish_job_execution(true);
+  }
+}
+
+void SciTEHostImpl::Execute() {
+  if (buffers.SavingInBackground()) {
+    return;
+  }
+  SciTEBase::Execute();
+  if (!jobQueue.HasCommandToRun()) {
+    if (jobQueue.IsExecuting() && !(job_runner_ && job_runner_->is_running())) {
+      finish_job_execution(false);
+    }
+    return;
+  }
+  icmd_ = 0;
+  start_current_job();
+}
+
+void SciTEHostImpl::StopExecute() {
+  const bool was_running =
+      jobQueue.IsExecuting() || (job_runner_ && job_runner_->is_running());
+  const std::string label = current_job_label_;
+  ++active_job_id_;
+  pending_after_success_.reset();
+  jobQueue.SetCancelFlag(true);
+  if (job_runner_) {
+    job_runner_->stop();
+  }
+  jobQueue.ClearJobs();
+  jobQueue.isBuilding = false;
+  jobQueue.SetExecuting(false);
+  current_job_label_.clear();
+  last_job_output_.clear();
+  icmd_ = 0;
+  CheckMenus();
+  if (was_running) {
+    const SA::Position prev_len = wOutput.CanCall() ? wOutput.Length() : 0;
+    OutputAppendString(">Stopped\n");
+    colourise_output_from(prev_len);
+    emit_job_state_changed(false, label.c_str());
+  }
+}
+
+SciteStatus SciTEHostImpl::run_tool_index(int32_t tool_index) {
+  if (tool_index < 0 || tool_index >= toolMax) {
+    set_last_error("tool index out of range");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const std::string item_suffix = StdStringFromInteger(tool_index) + ".";
+  const std::string cmd(
+      props.GetWild(std::string("command.") + item_suffix, FileNameExt().AsUTF8()));
+  if (cmd.empty()) {
+    set_last_error("tool command is not configured for index " +
+                   std::to_string(tool_index));
+    return SCITE_ERR_INVALID_ARG;
+  }
+  if (job_runner_ && job_runner_->is_running()) {
+    set_last_error("a command is already executing");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  const JobMode job_mode(props, tool_index, FileNameExt().AsUTF8());
+  if (job_mode.jobType != JobSubsystem::immediate && jobQueue.IsExecuting()) {
+    set_last_error("a command is already executing");
+    return SCITE_ERR_INTERNAL;
+  }
+  ToolsMenu(tool_index);
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::stop_execute() {
+  StopExecute();
+  return SCITE_OK;
+}
+
+SciteStatus SciTEHostImpl::compile_and_run() {
+  if (jobQueue.IsExecuting() || (job_runner_ && job_runner_->is_running())) {
+    set_last_error("a command is already executing");
+    return SCITE_ERR_INTERNAL;
+  }
+  const std::string ext = FileNameExt().AsUTF8();
+  const std::string compile_cmd(props.GetWild("command.compile.", ext));
+  const std::string go_cmd(props.GetWild("command.go.", ext));
+  if (compile_cmd.empty()) {
+    set_last_error("command.compile is not configured for current file");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  if (go_cmd.empty()) {
+    set_last_error("command.go is not configured for current file");
+    return SCITE_ERR_INVALID_ARG;
+  }
+  {
+    ScopedBoolFlag sync_save(saving_synchronously_);
+    if (SaveIfUnsureForBuilt() == SaveResult::cancelled) {
+      return SCITE_OK;
+    }
+  }
+  SelectionIntoProperties();
+  const JobSubsystem compile_sub = SubsystemType("command.compile.subsystem.");
+  const JobSubsystem go_sub = SubsystemType("command.go.subsystem.");
+  pending_after_success_ = Job(go_cmd, filePath.Directory(), go_sub, "", 0);
+  AddCommand(compile_cmd, "", compile_sub);
+  if (!jobQueue.HasCommandToRun()) {
+    pending_after_success_.reset();
+    set_last_error("failed to enqueue compile command");
+    return SCITE_ERR_INTERNAL;
+  }
+  jobQueue.isBuilding = true;
+  Execute();
+  return SCITE_OK;
+}
 
 void SciTEHostImpl::SetFileProperties(PropSetFile &) {}
 
@@ -876,37 +2088,74 @@ void SciTEHostImpl::ShowToolBar() { emit_chrome_visibility(); }
 void SciTEHostImpl::ShowTabBar() { emit_chrome_visibility(); }
 void SciTEHostImpl::ShowStatusBar() { emit_chrome_visibility(); }
 void SciTEHostImpl::ActivateWindow(const char *) {}
-void SciTEHostImpl::SizeContentWindows() {}
-void SciTEHostImpl::SizeSubWindows() {}
+void SciTEHostImpl::SizeContentWindows() {
+  const bool output_visible = heightOutput > 0;
+  if (output_visible != last_output_visible_) {
+    last_output_visible_ = output_visible;
+    emit_chrome_visibility();
+  }
+}
+void SciTEHostImpl::SizeSubWindows() {
+  const bool output_visible = heightOutput > 0;
+  if (output_visible != last_output_visible_) {
+    last_output_visible_ = output_visible;
+    emit_chrome_visibility();
+  }
+}
 
 void SciTEHostImpl::SetMenuItem(int, int, int, const GUI::gui_char *,
                                 const GUI::gui_char *) {}
 
-void SciTEHostImpl::DestroyMenuItem(int, int itemID) noexcept {
+void SciTEHostImpl::emit_menu_state(int itemID,
+                                    const MenuItemState &state) noexcept {
   SciteEvent ev = make_event(SCITE_EV_MENU_STATE_CHANGED);
   ev.data.menu_state.menu_id = itemID;
-  ev.data.menu_state.checked = false;
-  ev.data.menu_state.enabled = false;
-  ev.data.menu_state.removed = true;
+  ev.data.menu_state.checked = state.checked;
+  ev.data.menu_state.enabled = state.enabled;
+  ev.data.menu_state.removed = state.removed;
   emit_event(ev);
+}
+
+void SciTEHostImpl::DestroyMenuItem(int, int itemID) noexcept {
+  try {
+    auto it = menu_states_.find(itemID);
+    if (it == menu_states_.end() || it->second.removed) {
+      return;
+    }
+    it->second = MenuItemState{false, false, true};
+    emit_menu_state(itemID, it->second);
+  } catch (...) {
+  }
 }
 
 void SciTEHostImpl::CheckAMenuItem(int wIDCheckItem, bool val) {
-  SciteEvent ev = make_event(SCITE_EV_MENU_STATE_CHANGED);
-  ev.data.menu_state.menu_id = wIDCheckItem;
-  ev.data.menu_state.checked = val;
-  ev.data.menu_state.enabled = true;
-  ev.data.menu_state.removed = false;
-  emit_event(ev);
+  auto it = menu_states_.find(wIDCheckItem);
+  if (it == menu_states_.end()) {
+    const MenuItemState state{val, true, false};
+    menu_states_.emplace(wIDCheckItem, state);
+    emit_menu_state(wIDCheckItem, state);
+    return;
+  }
+  const MenuItemState next{val, it->second.enabled, false};
+  if (next != it->second) {
+    it->second = next;
+    emit_menu_state(wIDCheckItem, next);
+  }
 }
 
 void SciTEHostImpl::EnableAMenuItem(int wIDCheckItem, bool val) {
-  SciteEvent ev = make_event(SCITE_EV_MENU_STATE_CHANGED);
-  ev.data.menu_state.menu_id = wIDCheckItem;
-  ev.data.menu_state.checked = false;
-  ev.data.menu_state.enabled = val;
-  ev.data.menu_state.removed = false;
-  emit_event(ev);
+  auto it = menu_states_.find(wIDCheckItem);
+  if (it == menu_states_.end()) {
+    const MenuItemState state{false, val, false};
+    menu_states_.emplace(wIDCheckItem, state);
+    emit_menu_state(wIDCheckItem, state);
+    return;
+  }
+  const MenuItemState next{it->second.checked, val, false};
+  if (next != it->second) {
+    it->second = next;
+    emit_menu_state(wIDCheckItem, next);
+  }
 }
 
 void SciTEHostImpl::AddToPopUp(const char *, int, bool) {}
@@ -962,7 +2211,11 @@ SciteStatus scite_host_attach(SciteHost *host,
       impl.set_last_error("window must not be null");
       return SCITE_ERR_INVALID_ARG;
     }
-    return impl.backend().attach(window);
+    const SciteStatus st = impl.backend().attach(window);
+    if (st == SCITE_OK) {
+      impl.replay_initial_state();
+    }
+    return st;
   });
 }
 
@@ -1034,16 +2287,19 @@ SciteStatus scite_host_save_dialog(SciteHost *host) {
   });
 }
 
-SciteStatus scite_host_save_copy(SciteHost *host, const char *) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_save_copy(SciteHost *host, const char *path_utf8) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.save_copy(path_utf8);
   });
 }
 
-SciteStatus scite_host_export_as(SciteHost *host, SciteExportFormat,
-                                 const char *) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_export_as(SciteHost *host, SciteExportFormat format,
+                                 const char *path_utf8) {
+  int32_t raw_format = 0;
+  static_assert(sizeof(raw_format) == sizeof(format));
+  std::memcpy(&raw_format, &format, sizeof(raw_format));
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.export_as(raw_format, path_utf8);
   });
 }
 
@@ -1059,21 +2315,27 @@ SciteStatus scite_host_activate_buffer(SciteHost *host, int32_t index) {
   });
 }
 
-SciteStatus scite_host_execute_command_id(SciteHost *host, int32_t) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_execute_command_id(SciteHost *host, int32_t idm_cmd_id) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.execute_command_id(idm_cmd_id);
   });
 }
 
-SciteStatus scite_host_run_tool_index(SciteHost *host, int32_t) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_run_tool_index(SciteHost *host, int32_t tool_index) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.run_tool_index(tool_index);
   });
 }
 
 SciteStatus scite_host_stop_execute(SciteHost *host) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &impl) {
+    return impl.stop_execute();
+  });
+}
+
+SciteStatus scite_host_compile_and_run(SciteHost *host) {
+  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &impl) {
+    return impl.compile_and_run();
   });
 }
 
@@ -1114,22 +2376,44 @@ SciteStatus scite_host_find_in_files(SciteHost *host,
   });
 }
 
-SciteStatus scite_host_goto_line(SciteHost *host, int64_t) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_goto_line(SciteHost *host, int64_t line_1based) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.goto_line(line_1based);
   });
 }
 
-SciteStatus scite_host_set_tab_size(SciteHost *host, int32_t, bool) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_set_tab_size(SciteHost *host, int32_t tab_width,
+                                    bool use_tabs) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.set_tab_size(tab_width, use_tabs);
   });
 }
 
-SciteStatus scite_host_set_parameters(SciteHost *host, const SciteKeyValue *,
-                                      size_t) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_set_indentation(SciteHost *host, int32_t tab_width,
+                                       int32_t indent_size, bool use_tabs) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.set_indentation(tab_width, indent_size, use_tabs);
+  });
+}
+
+SciteStatus scite_host_set_output_size(SciteHost *host, bool vertical_split,
+                                       int32_t size_px) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.set_output_size(vertical_split, size_px);
+  });
+}
+
+SciteStatus scite_host_get_ui_prefs(SciteHost *host, SciteUiPrefs *out_prefs) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.get_ui_prefs(out_prefs);
+  });
+}
+
+SciteStatus scite_host_set_parameters(SciteHost *host,
+                                      const SciteKeyValue *pairs,
+                                      size_t count) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.set_parameters(pairs, count);
   });
 }
 
@@ -1147,10 +2431,11 @@ SciteStatus scite_host_get_property(SciteHost *host, const char *key_utf8,
   });
 }
 
-SciteStatus scite_host_localize_string(SciteHost *host, const char *, char *,
-                                       size_t, size_t *) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_localize_string(SciteHost *host, const char *key_utf8,
+                                       char *out_buf, size_t cap,
+                                       size_t *out_needed) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.localize_string(key_utf8, out_buf, cap, out_needed);
   });
 }
 
@@ -1166,9 +2451,9 @@ SciteStatus scite_host_load_session(SciteHost *host, const char *path_utf8) {
   });
 }
 
-SciteStatus scite_host_request_quit(SciteHost *host, bool *) {
-  return scite_host::guarded_call(host, [](scite_host::SciTEHostImpl &) {
-    return SCITE_ERR_UNSUPPORTED;
+SciteStatus scite_host_request_quit(SciteHost *host, bool *out_allow_quit) {
+  return scite_host::guarded_call(host, [&](scite_host::SciTEHostImpl &impl) {
+    return impl.request_quit(out_allow_quit);
   });
 }
 

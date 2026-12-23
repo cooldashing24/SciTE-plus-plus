@@ -2,14 +2,23 @@ mod events;
 mod ffi;
 mod host;
 mod layout;
+mod menu;
 
 use crate::events::HostSnapshot;
-use crate::host::{call_checked, set_pane_rect_raw, HostManager};
+use crate::host::{call_checked, open_tabsize_window, set_pane_rect_raw, HostManager, UiPrefs};
 use crate::layout::{build_scite_rect, parse_pane, PaneRect};
+use crate::menu::{LanguageEntry, MenuRegistry};
 use std::ffi::CString;
 use std::time::Instant;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+
+fn is_valid_language_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+}
 
 #[tauri::command]
 async fn new_buffer(app: AppHandle, host: State<'_, HostManager>) -> Result<(), String> {
@@ -40,7 +49,7 @@ async fn open_path(
 #[tauri::command]
 async fn save(app: AppHandle, host: State<'_, HostManager>) -> Result<(), String> {
     host.with_host(&app, |raw| unsafe {
-        call_checked(raw, ffi::scite_host_save(raw))
+        call_checked(raw, ffi::scite_host_execute_command_id(raw, menu::IDM_SAVE))
     })
 }
 
@@ -48,18 +57,6 @@ async fn save(app: AppHandle, host: State<'_, HostManager>) -> Result<(), String
 async fn save_dialog(app: AppHandle, host: State<'_, HostManager>) -> Result<(), String> {
     host.with_host(&app, |raw| unsafe {
         call_checked(raw, ffi::scite_host_save_dialog(raw))
-    })
-}
-
-#[tauri::command]
-async fn save_as_path(
-    path: String,
-    app: AppHandle,
-    host: State<'_, HostManager>,
-) -> Result<(), String> {
-    let c_path = CString::new(path).map_err(|_| "path contains interior NUL byte".to_string())?;
-    host.with_host(&app, move |raw| unsafe {
-        call_checked(raw, ffi::scite_host_save_as_path(raw, c_path.as_ptr()))
     })
 }
 
@@ -91,10 +88,35 @@ async fn set_language(
     app: AppHandle,
     host: State<'_, HostManager>,
 ) -> Result<(), String> {
+    if !is_valid_language_name(&name) {
+        return Err("language name must be 1..64 ASCII chars matching [A-Za-z0-9._+-]".to_string());
+    }
     let c_name =
         CString::new(name).map_err(|_| "language name contains interior NUL byte".to_string())?;
     host.with_host(&app, move |raw| unsafe {
         call_checked(raw, ffi::scite_host_set_language(raw, c_name.as_ptr()))
+    })
+}
+
+#[tauri::command]
+async fn get_languages(
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<Vec<LanguageEntry>, String> {
+    menu::load_languages(&app, &host)
+}
+
+#[tauri::command]
+async fn compile_and_run(app: AppHandle, host: State<'_, HostManager>) -> Result<(), String> {
+    host.with_host(&app, |raw| unsafe {
+        call_checked(raw, ffi::scite_host_compile_and_run(raw))
+    })
+}
+
+#[tauri::command]
+async fn stop_execute(app: AppHandle, host: State<'_, HostManager>) -> Result<(), String> {
+    host.with_host(&app, |raw| unsafe {
+        call_checked(raw, ffi::scite_host_stop_execute(raw))
     })
 }
 
@@ -128,13 +150,52 @@ async fn focus_pane(
 ) -> Result<(), String> {
     let parsed_pane = parse_pane(&pane)?;
     host.with_host(&app, move |raw| unsafe {
-        call_checked(raw, ffi::scite_host_focus_pane(raw, parsed_pane))
+        call_checked(raw, ffi::scite_host_focus_pane(raw, parsed_pane as i32))
     })
 }
 
 #[tauri::command]
 async fn toggle_output(app: AppHandle, host: State<'_, HostManager>) -> Result<bool, String> {
     host.toggle_output(&app)
+}
+
+#[tauri::command]
+async fn toggle_split_vertical(
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<bool, String> {
+    host.toggle_split_vertical(&app)
+}
+
+#[tauri::command]
+async fn get_ui_prefs(app: AppHandle, host: State<'_, HostManager>) -> Result<UiPrefs, String> {
+    host.get_ui_prefs(&app)
+}
+
+#[tauri::command]
+async fn set_indentation(
+    tab_width: i32,
+    indent_size: i32,
+    use_tabs: bool,
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<UiPrefs, String> {
+    host.set_indentation(&app, tab_width, indent_size, use_tabs)
+}
+
+#[tauri::command]
+async fn set_output_size(
+    vertical_split: bool,
+    size_px: i32,
+    app: AppHandle,
+    host: State<'_, HostManager>,
+) -> Result<(), String> {
+    host.set_output_size(&app, vertical_split, size_px)
+}
+
+#[tauri::command]
+async fn open_tabsize_dialog(app: AppHandle) -> Result<(), String> {
+    open_tabsize_window(&app)
 }
 
 #[tauri::command]
@@ -158,108 +219,20 @@ fn resolve_default_home_override(app: &AppHandle) -> Option<String> {
     }
 }
 
-fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let app_menu = Submenu::with_items(
-        app,
-        "SciTE++",
-        true,
-        &[
-            &PredefinedMenuItem::about(app, None, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, None)?,
-            &PredefinedMenuItem::hide_others(app, None)?,
-            &PredefinedMenuItem::show_all(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::quit(app, None)?,
-        ],
-    )?;
-
-    let new_item = MenuItem::with_id(app, "new", "New", true, Some("CmdOrCtrl+N"))?;
-    let open_item = MenuItem::with_id(app, "open", "Open…", true, Some("CmdOrCtrl+O"))?;
-    let save_item = MenuItem::with_id(app, "save", "Save", true, Some("CmdOrCtrl+S"))?;
-    let save_as_item =
-        MenuItem::with_id(app, "save_as", "Save As…", true, Some("CmdOrCtrl+Shift+S"))?;
-
-    let file_menu = Submenu::with_items(
-        app,
-        "File",
-        true,
-        &[&new_item, &open_item, &save_item, &save_as_item],
-    )?;
-
-    // nil-targeted responder chain via muda::PredefinedMenuItem so Cmd+C/V/X/A/Z
-    // work identically in both native Scintilla panes and focused React inputs.
-    let edit_menu = Submenu::with_items(
-        app,
-        "Edit",
-        true,
-        &[
-            &PredefinedMenuItem::undo(app, None)?,
-            &PredefinedMenuItem::redo(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::cut(app, None)?,
-            &PredefinedMenuItem::copy(app, None)?,
-            &PredefinedMenuItem::paste(app, None)?,
-            &PredefinedMenuItem::select_all(app, None)?,
-        ],
-    )?;
-
-    let toggle_output_item =
-        MenuItem::with_id(app, "toggle_output", "Toggle Output Pane", true, Some("F8"))?;
-    let view_menu = Submenu::with_items(app, "View", true, &[&toggle_output_item])?;
-
-    Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &view_menu])
-}
-
 pub fn run() {
     let process_start = Instant::now();
     let host_manager = HostManager::new();
+    let menu_registry = MenuRegistry::new();
 
     let app = tauri::Builder::default()
         .manage(host_manager.clone())
+        .manage(menu_registry.clone())
         .setup(move |app| {
-            let menu = build_app_menu(app.handle())?;
-            app.set_menu(menu)?;
+            let app_menu = menu::build_app_menu(app.handle(), &menu_registry)?;
+            app.set_menu(app_menu)?;
 
             app.on_menu_event(|app, event| {
-                let host = app.state::<HostManager>();
-                let result = match event.id().as_ref() {
-                    "new" => host.with_host(app, |raw| unsafe {
-                        call_checked(raw, ffi::scite_host_new_buffer(raw))
-                    }),
-                    "open" => host.with_host(app, |raw| unsafe {
-                        call_checked(raw, ffi::scite_host_open_dialog(raw))
-                    }),
-                    "save" => {
-                        let has_path = host
-                            .snapshot()
-                            .active_buffer
-                            .as_ref()
-                            .map(|b| !b.file_path.is_empty())
-                            .unwrap_or(false);
-                        host.with_host(app, move |raw| unsafe {
-                            if has_path {
-                                call_checked(raw, ffi::scite_host_save(raw))
-                            } else {
-                                call_checked(raw, ffi::scite_host_save_dialog(raw))
-                            }
-                        })
-                    }
-                    "save_as" => host.with_host(app, |raw| unsafe {
-                        call_checked(raw, ffi::scite_host_save_dialog(raw))
-                    }),
-                    "toggle_output" => host.toggle_output(app).map(|_| ()),
-                    _ => Ok(()),
-                };
-                if let Err(err) = result {
-                    let _ = app.emit(
-                        "scite-error",
-                        events::HostError {
-                            code: -1,
-                            message: err,
-                        },
-                    );
-                }
+                menu::handle_menu_event(app, event.id().as_ref());
             });
 
             let window = app.get_webview_window("main").expect("main window missing");
@@ -282,6 +255,7 @@ pub fn run() {
                         Ok(()) => {
                             let elapsed_ms = process_start.elapsed().as_secs_f64() * 1000.0;
                             manager.set_startup_ms(elapsed_ms);
+                            menu::populate_dynamic_menus(&app_handle, &manager);
                             println!(
                                 "[scite++] host_attach=ok startup_to_attach={:.2}ms pid={}",
                                 elapsed_ms,
@@ -306,24 +280,53 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            activate_buffer,
+            close_buffer,
+            compile_and_run,
+            focus_pane,
+            get_host_state,
+            get_languages,
+            get_ui_prefs,
             new_buffer,
             open_dialog,
             open_path,
+            open_tabsize_dialog,
             save,
             save_dialog,
-            save_as_path,
-            close_buffer,
-            activate_buffer,
+            set_indentation,
             set_language,
+            set_output_size,
             set_pane_rect,
-            focus_pane,
+            stop_execute,
             toggle_output,
-            get_host_state,
+            toggle_split_vertical,
         ])
         .build(tauri::generate_context!())
         .expect("error building SciTE++");
 
     app.run(|app_handle, event| match event {
+        RunEvent::WindowEvent {
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } => {
+            let host = app_handle.state::<HostManager>();
+            match menu::confirm_can_quit(app_handle, &host) {
+                Ok(true) => {}
+                Ok(false) => {
+                    api.prevent_close();
+                }
+                Err(err) => {
+                    api.prevent_close();
+                    let _ = app_handle.emit(
+                        "scite-error",
+                        events::HostError {
+                            code: -1,
+                            message: err,
+                        },
+                    );
+                }
+            }
+        }
         RunEvent::WindowEvent {
             event: WindowEvent::Destroyed,
             ..
@@ -337,52 +340,73 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    const FORBIDDEN_IPC_TOKENS: &[&str] = &[
-        "scite_host_send_message",
-        "send_message",
-        "SCN_CHARADDED",
-        "char_added",
-        "keystroke",
-        "document_text",
-        "buffer_text",
-        "get_text",
-        "set_text",
+    const ALLOWED_IPC_COMMANDS: &[&str] = &[
+        "activate_buffer",
+        "close_buffer",
+        "compile_and_run",
+        "focus_pane",
+        "get_host_state",
+        "get_languages",
+        "get_ui_prefs",
+        "new_buffer",
+        "open_dialog",
+        "open_path",
+        "open_tabsize_dialog",
+        "save",
+        "save_dialog",
+        "set_indentation",
+        "set_language",
+        "set_output_size",
+        "set_pane_rect",
+        "stop_execute",
+        "toggle_output",
+        "toggle_split_vertical",
     ];
 
-    #[test]
-    fn ipc_handler_allowlist_forbids_keystroke_and_buffer_commands() {
-        let src = include_str!("lib.rs");
+    fn extract_handler_commands(src: &str) -> Vec<&str> {
         let start = src
             .find("tauri::generate_handler![")
             .expect("generate_handler! macro not found");
-        let end = src[start..]
+        let body_start = start + "tauri::generate_handler![".len();
+        let end = src[body_start..]
             .find(']')
-            .map(|offset| start + offset)
+            .map(|offset| body_start + offset)
             .expect("closing bracket for generate_handler! not found");
-        let handler_block = &src[start..=end];
+        let mut cmds: Vec<&str> = src[body_start..end]
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        cmds.sort_unstable();
+        cmds
+    }
 
-        for forbidden in FORBIDDEN_IPC_TOKENS {
-            assert!(
-                !handler_block.contains(forbidden),
-                "forbidden IPC token '{forbidden}' found inside generate_handler!: {handler_block}"
-            );
-        }
+    #[test]
+    fn ipc_handler_matches_exact_positive_allowlist() {
+        let actual = extract_handler_commands(include_str!("lib.rs"));
+        assert_eq!(
+            actual, ALLOWED_IPC_COMMANDS,
+            "generate_handler![] commands drifted from positive security allowlist"
+        );
+    }
 
-        // Verify raw FFI send_message is not declared/called anywhere in ffi.rs
-        // (ignoring comments and allowing arbitrary whitespace before '(').
+    #[test]
+    fn ffi_forbids_link_name_and_send_message() {
         for (line_no, line) in include_str!("ffi.rs").lines().enumerate() {
             let trimmed = line.trim_start();
             if trimmed.starts_with("//") {
                 continue;
             }
-            if let Some(pos) = trimmed.find("scite_host_send_message") {
-                let after = trimmed[pos + "scite_host_send_message".len()..].trim_start();
-                assert!(
-                    !after.starts_with('('),
-                    "forbidden scite_host_send_message call/decl at ffi.rs:{}",
-                    line_no + 1
-                );
-            }
+            assert!(
+                !trimmed.contains("#[link_name"),
+                "forbidden #[link_name at ffi.rs:{}",
+                line_no + 1
+            );
+            assert!(
+                !trimmed.contains("scite_host_send_message"),
+                "forbidden scite_host_send_message token at ffi.rs:{}",
+                line_no + 1
+            );
         }
     }
 }

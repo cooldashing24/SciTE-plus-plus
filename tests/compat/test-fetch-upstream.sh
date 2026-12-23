@@ -32,17 +32,61 @@ sha256_of() {
 
 GOOD_SHA=$(sha256_of "$ARCHIVE_PATH")
 BAD_SHA="0000000000000000000000000000000000000000000000000000000000000000"
-ARCHIVE_URL=$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve().as_uri())' "$ARCHIVE_PATH")
+ARCHIVE_URL="https://example.invalid/$ARCHIVE_NAME"
+FILE_URL=$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve().as_uri())' "$ARCHIVE_PATH")
+
+# Local curl shim verifying fetch-upstream.sh enforces HTTPS-only flags and
+# serving the test archive from ORIGIN without network access.
+FAKE_BIN="$WORK/bin"
+mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/curl" <<EOF
+#!/bin/sh
+set -eu
+has_proto=0
+has_redir=0
+has_tls=0
+has_sep=0
+out=""
+url=""
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --proto) [ "\${2:-}" = "=https" ] && has_proto=1; shift 2 ;;
+    --proto-redir) [ "\${2:-}" = "=https" ] && has_redir=1; shift 2 ;;
+    --tlsv1.2) has_tls=1; shift ;;
+    --) has_sep=1; url="\${2:-}"; shift 2 ;;
+    -o) out="\${2:-}"; shift 2 ;;
+    -*) shift ;;
+    *) url="\$1"; shift ;;
+  esac
+done
+if [ "\$has_proto" -ne 1 ] || [ "\$has_redir" -ne 1 ] || [ "\$has_tls" -ne 1 ] || [ "\$has_sep" -ne 1 ]; then
+  echo "fake curl: missing required security flags" >&2
+  exit 2
+fi
+case "\$url" in
+  https://example.invalid/*)
+    name="\${url#https://example.invalid/}"
+    cp "$ORIGIN/\$name" "\$out"
+    ;;
+  *)
+    echo "fake curl: unexpected url \$url" >&2
+    exit 3
+    ;;
+esac
+EOF
+chmod +x "$FAKE_BIN/curl"
+export PATH="$FAKE_BIN:$PATH"
 
 write_manifest() {
   manifest_out="$1"
   sha="$2"
   url="$3"
+  vendor_dir="${4:-third_party}"
   mkdir -p "$(dirname -- "$manifest_out")"
   cat > "$manifest_out" <<EOF
 {
   "schemaVersion": 1,
-  "vendorDir": "third_party",
+  "vendorDir": "$vendor_dir",
   "components": {
     "sample": {
       "version": "1.0.0",
@@ -121,4 +165,29 @@ if UPSTREAM_MANIFEST="$MANIFEST_1" UPSTREAM_VENDOR_DIR="$VENDOR_4" UPSTREAM_CACH
 fi
 test ! -e "$VENDOR_4/sample" || fail "unpacked dir should not exist after cached checksum mismatch"
 
-echo "PASS: test-fetch-upstream.sh (clean fetch, cache hit, cache re-unpack, stale cleanup, download mismatch, cache mismatch, paths with spaces and ++)"
+# 6. Security checks: reject non-HTTPS URLs and unsafe vendorDir values
+MANIFEST_HTTP="$WORK/manifest-http/upstream-manifest.json"
+write_manifest "$MANIFEST_HTTP" "$GOOD_SHA" "http://example.invalid/$ARCHIVE_NAME"
+if UPSTREAM_MANIFEST="$MANIFEST_HTTP" UPSTREAM_VENDOR_DIR="$WORK/vendor-http" "$FETCH_SCRIPT" >/dev/null 2>&1; then
+  fail "expected non-zero exit for http:// URL"
+fi
+
+MANIFEST_FILE="$WORK/manifest-file/upstream-manifest.json"
+write_manifest "$MANIFEST_FILE" "$GOOD_SHA" "$FILE_URL"
+if UPSTREAM_MANIFEST="$MANIFEST_FILE" UPSTREAM_VENDOR_DIR="$WORK/vendor-file" "$FETCH_SCRIPT" >/dev/null 2>&1; then
+  fail "expected non-zero exit for file:// URL"
+fi
+
+MANIFEST_TRAVERSAL="$WORK/manifest-trav/upstream-manifest.json"
+write_manifest "$MANIFEST_TRAVERSAL" "$GOOD_SHA" "$ARCHIVE_URL" "../escape"
+if UPSTREAM_MANIFEST="$MANIFEST_TRAVERSAL" "$FETCH_SCRIPT" >/dev/null 2>&1; then
+  fail "expected non-zero exit for .. traversal vendorDir"
+fi
+
+MANIFEST_ABS="$WORK/manifest-abs/upstream-manifest.json"
+write_manifest "$MANIFEST_ABS" "$GOOD_SHA" "$ARCHIVE_URL" "/tmp/abs-vendor"
+if UPSTREAM_MANIFEST="$MANIFEST_ABS" "$FETCH_SCRIPT" >/dev/null 2>&1; then
+  fail "expected non-zero exit for absolute vendorDir"
+fi
+
+echo "PASS: test-fetch-upstream.sh (clean fetch, cache hit, cache re-unpack, stale cleanup, download mismatch, cache mismatch, https/vendorDir checks, paths with spaces and ++)"

@@ -125,6 +125,10 @@ body,
   cursor: default;
 }
 
+.toolbar-btn:disabled svg {
+  opacity: 0.6;
+}
+
 .toolbar-btn svg {
   width: 14px;
   height: 14px;
@@ -151,6 +155,14 @@ body,
   outline: none;
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
+}
+
+.toolbar-select:disabled {
+  background: var(--chrome-bg-hover);
+  border-color: var(--chrome-border);
+  color: #8c959f;
+  cursor: default;
+  opacity: 0.75;
 }
 
 .path-form {
@@ -227,8 +239,6 @@ body,
 
 .pane-slot {
   position: absolute;
-  left: 0;
-  right: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -239,15 +249,21 @@ body,
 
 .pane-splitter {
   position: absolute;
-  left: 0;
-  right: 0;
-  height: 5px;
   background: var(--chrome-border);
+  z-index: 2;
+  transition: background-color 100ms ease;
+}
+
+.pane-splitter[data-orientation="horizontal"] {
   border-top: 1px solid #c2c8d1;
   border-bottom: 1px solid #e1e4e8;
   cursor: ns-resize;
-  z-index: 2;
-  transition: background-color 100ms ease;
+}
+
+.pane-splitter[data-orientation="vertical"] {
+  border-left: 1px solid #c2c8d1;
+  border-right: 1px solid #e1e4e8;
+  cursor: ew-resize;
 }
 
 .pane-splitter:hover,
@@ -292,6 +308,206 @@ body,
   gap: 4px;
 }
 
+.status-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.status-btn:hover:not(:disabled) {
+  background: var(--chrome-bg-hover);
+  color: var(--text-primary);
+}
+
+.status-btn:active:not(:disabled) {
+  background: var(--chrome-bg-active);
+}
+
+.status-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.status-btn:disabled {
+  color: #8c959f;
+  cursor: default;
+}
+
+.dialog-shell {
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  width: 100vw;
+  height: 100vh;
+  background: var(--chrome-bg);
+}
+
+.dialog-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 16px;
+}
+
+.dialog-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.dialog-presets {
+  display: flex;
+  gap: 6px;
+}
+
+.dialog-preset-btn {
+  flex: 1 1 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 4px;
+  background: var(--chrome-bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.dialog-preset-btn:hover:not(:disabled) {
+  background: var(--chrome-bg-hover);
+  border-color: var(--chrome-border-strong);
+}
+
+.dialog-preset-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: #80c2f7;
+  color: #0550ae;
+}
+
+.dialog-preset-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.dialog-preset-btn:disabled {
+  color: #8c959f;
+  cursor: default;
+}
+
+.dialog-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.dialog-input {
+  width: 84px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 4px;
+  background: var(--chrome-bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.dialog-input:hover:not(:disabled) {
+  border-color: var(--chrome-border-strong);
+}
+
+.dialog-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+.dialog-input:disabled {
+  background: var(--chrome-bg-hover);
+  color: #8c959f;
+}
+
+.dialog-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.dialog-checkbox input {
+  accent-color: var(--accent);
+}
+
+.dialog-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.dialog-btn {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 4px;
+  background: var(--chrome-bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.dialog-btn:hover:not(:disabled) {
+  background: var(--chrome-bg-hover);
+  border-color: var(--chrome-border-strong);
+}
+
+.dialog-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.dialog-btn:disabled {
+  color: #8c959f;
+  cursor: default;
+}
+
+.dialog-btn-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--chrome-bg-elevated);
+}
+
+.dialog-btn-primary:hover:not(:disabled) {
+  border-color: #0550ae;
+  background: #0550ae;
+}
+
 .status-sep {
   width: 1px;
   height: 11px;
@@ -312,4 +528,9 @@ body,
 
 .status-message[data-tone="ok"] {
   color: var(--ok);
+}
+
+.status-message[data-tone="running"] {
+  color: #0550ae;
+  font-weight: 500;
 }

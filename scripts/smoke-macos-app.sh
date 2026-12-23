@@ -41,16 +41,64 @@ if [ ! -f "$RESOURCES/properties/SciTEGlobal.properties" ]; then
 fi
 echo "    found: properties/SciTEGlobal.properties"
 
-echo "==> Running static IPC invariant check (zero keystroke / buffer IPC)"
-if grep -rnE 'scite_host_send_message|SCN_CHARADDED|keystroke|document_text|buffer_text' "$REPO_ROOT/src"; then
-  echo "FAIL: forbidden keystroke/buffer IPC token found in src/" >&2
-  exit 1
-fi
-if grep -rnE 'scite_host_send_message[[:space:]]*\(' "$REPO_ROOT/src-tauri/src" | grep -vE ':[[:space:]]*//|assert!|include_str!'; then
-  echo "FAIL: scite_host_send_message declared/called in src-tauri/src/" >&2
-  exit 1
-fi
-echo "    IPC invariant check passed"
+echo "==> Running static IPC allowlist & FFI invariant check"
+python3 - "$REPO_ROOT" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+expected_cmds = [
+    "activate_buffer",
+    "close_buffer",
+    "compile_and_run",
+    "focus_pane",
+    "get_host_state",
+    "get_languages",
+    "get_ui_prefs",
+    "new_buffer",
+    "open_dialog",
+    "open_path",
+    "open_tabsize_dialog",
+    "save",
+    "save_dialog",
+    "set_indentation",
+    "set_language",
+    "set_output_size",
+    "set_pane_rect",
+    "stop_execute",
+    "toggle_output",
+    "toggle_split_vertical",
+]
+
+lib_rs = (root / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
+m = re.search(r"tauri::generate_handler!\[(.*?)\]", lib_rs, re.DOTALL)
+if not m:
+    raise SystemExit("FAIL: generate_handler![] not found in src-tauri/src/lib.rs")
+actual_cmds = sorted(c.strip() for c in m.group(1).split(",") if c.strip())
+if actual_cmds != expected_cmds:
+    raise SystemExit(
+        f"FAIL: generate_handler![] drifted from positive allowlist:\n"
+        f"  expected={expected_cmds}\n  actual={actual_cmds}"
+    )
+
+ffi_rs = (root / "src-tauri/src/ffi.rs").read_text(encoding="utf-8")
+for lineno, line in enumerate(ffi_rs.splitlines(), start=1):
+    stripped = line.lstrip()
+    if stripped.startswith("//"):
+        continue
+    if "#[link_name" in stripped:
+        raise SystemExit(f"FAIL: forbidden #[link_name at ffi.rs:{lineno}")
+    if "scite_host_send_message" in stripped:
+        raise SystemExit(f"FAIL: forbidden scite_host_send_message at ffi.rs:{lineno}")
+
+forbidden_re = re.compile(r"scite_host_send_message|SCN_CHARADDED|keystroke|document_text|buffer_text|scite_host_get_property|save_as_path")
+for src_file in sorted((root / "src").rglob("*")):
+    if src_file.is_file() and src_file.suffix in {".ts", ".tsx", ".js", ".jsx"}:
+        text = src_file.read_text(encoding="utf-8")
+        hit = forbidden_re.search(text)
+        if hit:
+            raise SystemExit(f"FAIL: forbidden IPC token {hit.group(0)!r} in {src_file.relative_to(root)}")
+print("    IPC positive allowlist & FFI check passed")
+PY
 
 echo "==> Launching SciTE++.app smoke check"
 if [ ! -x "$EXECUTABLE" ]; then
