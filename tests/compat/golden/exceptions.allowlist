@@ -8,3 +8,10 @@
 #
 # Example:
 #   rust lexer EXC-004 upstream excludes rust in imports.exclude by default
+
+# Platform-default divergences between upstream SciTE 5.7.0 (GTK) and SciTE++
+properties background.open.size EXC-004 propsPlatform seeds 100000000 to avoid detached FileLoader threads
+properties background.save.size EXC-004 propsPlatform seeds 100000000 vs upstream PLAT_GTK 10000000
+properties session.bookmarks EXC-004 propsPlatform enables session.bookmarks=1 by default
+properties session.folds EXC-004 propsPlatform enables session.folds=1 by default
+properties properties.local.enable EXC-005 propsPlatform defaults properties.local.enable=0 for untrusted repos

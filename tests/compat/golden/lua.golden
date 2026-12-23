@@ -1,0 +1,13 @@
+# SciTE++ Compatibility Suite normalized lua golden
+lua.version=Lua 5.3
+startup.buffer_is_nil=1
+startup.editor_accessible=0
+startup.props_set_ok=1
+startup.temp_key_cleared=1
+hook.on_open=OnOpen:lua_sample.txt
+editor.orig_len=18
+editor.find_added=18-27
+scite.const_name_2006=SCI_GETLENGTH
+scite.send_get_length=28
+editor.match_replace_count=1
+editor.final_text=hello OMEGA world\nLUA_ADDED\n

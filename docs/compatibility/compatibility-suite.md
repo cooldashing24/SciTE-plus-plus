@@ -8,7 +8,7 @@ Defines the automated verification contract and milestone release bars for **Sci
 
 1. **Primary headless C++ driver:** Links `SciTEHost` (`native/common/`) + Scintilla `5.7.0` + Lexilla `5.6.0` + bundled Lua `5.3.4` directly against a minimal headless platform stub (fast, deterministic, runs in CI on every PR).
 2. **Targeted macOS UI/Cocoa checks:** Verifies native `ScintillaView` embedding, dual-pane resizing, focus handoff, `PredefinedMenuItem` Edit routing, IME/clipboard behavior, native `NSOpenPanel`/`NSSavePanel` sheets, and zero missing-cursor warnings.
-3. **Upstream differential oracle:** Generates golden fixtures from open-source **upstream SciTE 5.7.0** (Linux/GTK reference build in CI, since no open-source `scite/cocoa/` exists upstream). Compares resolved property maps, lexer/style runs, Find/Replace outputs, Lua outputs, and `.session` serialization byte-for-byte (modulo documented exceptions).
+3. **Upstream differential oracle:** Generates golden fixtures from open-source **upstream SciTE 5.7.0** (Linux/GTK reference build in CI via the `upstream-oracle` job in `.github/workflows/ci.yml`, since no open-source `scite/cocoa/` exists upstream). The runner lives under `tests/compat/oracle/` (`run_gtk_oracle.sh`, `oracle_probe.lua`, and `compare_oracle.py`), with SciTE++ snapshots produced by `tests/compat/oracle_dump.cpp` (`scite_oracle_dump`). Compares resolved property maps, 16-language lexer/style/fold snapshots, Find/Replace outputs, Lua 5.3.4 outputs, and `.session` round-trip serialization (modulo allowlisted `EXC-NNN` exceptions in `tests/compat/golden/exceptions.allowlist`).
 
 ## Vendoring & Upstream Upgrade Policy
 
