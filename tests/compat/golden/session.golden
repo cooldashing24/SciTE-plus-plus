@@ -1,0 +1,20 @@
+# SciTE++ Compatibility Suite normalized session golden
+saved.buffer.1.path=<WORK_DIR>/first file.cpp
+saved.buffer.1.position=73
+saved.buffer.1.scroll=0
+saved.buffer.1.current=1
+saved.buffer.1.bookmarks=6
+saved.buffer.1.folds=2
+saved.buffer.2.path=<WORK_DIR>/second file.py
+saved.buffer.2.position=33
+saved.buffer.2.scroll=0
+saved.buffer.2.bookmarks=2
+saved.buffer.2.folds=1
+reload.buf0.name=first file.cpp
+reload.buf0.caret=72
+reload.buf0.bookmark5=1
+reload.buf0.fold1_expanded=0
+reload.buf1.name=second file.py
+reload.buf1.caret=32
+reload.buf1.bookmark1=1
+reload.buf1.fold0_expanded=0

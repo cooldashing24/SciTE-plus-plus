@@ -81,3 +81,100 @@ jobs:
       - name: Run Rust clippy and unit tests
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings && cargo test
+
+  upstream-oracle:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache vendored upstream sources
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: upstream-${{ runner.os }}-${{ hashFiles('upstream-manifest.json') }}
+
+      - name: Run manifest fetch/verify tests
+        run: ./tests/compat/test-fetch-upstream.sh
+
+      - name: Fetch and verify upstream sources
+        run: ./scripts/fetch-upstream.sh
+
+      - name: Install Linux/GTK3 and Xvfb build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            pkg-config \
+            libgtk-3-dev \
+            xvfb \
+            python3
+
+      - name: Build upstream Scintilla 5.7.0 (GTK3), Lexilla 5.6.0, and SciTE 5.7.0 (GTK3)
+        run: |
+          make -C third_party/scintilla/gtk GTK3=1 -j"$(nproc)"
+          make -C third_party/lexilla/src -j"$(nproc)"
+          make -C third_party/scite/gtk GTK3=1 -j"$(nproc)"
+
+      - name: Configure and build headless SciTE++ Compatibility Suite
+        run: |
+          cmake -S native -B build/headless \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSCITE_HOST_BACKEND=headless \
+            -DSCITE_BUILD_TESTS=ON
+          cmake --build build/headless --parallel
+
+      - name: Run oracle comparison self-test
+        run: |
+          python3 tests/compat/oracle/compare_oracle.py \
+            --self-test \
+            --exceptions-doc docs/compatibility/exceptions.md
+
+      - name: Generate upstream SciTE 5.7.0 (GTK) oracle goldens under xvfb-run
+        run: |
+          ./tests/compat/oracle/run_gtk_oracle.sh \
+            third_party/scite/bin/SciTE \
+            build/oracle/upstream \
+            "$PWD"
+
+      - name: Generate SciTE++ headless oracle snapshots
+        run: |
+          ./build/headless/scite_oracle_dump \
+            third_party/scite/src \
+            "$PWD" \
+            build/oracle/scitepp
+
+      - name: Compare upstream GTK oracle against SciTE++ headless output
+        run: |
+          python3 tests/compat/oracle/compare_oracle.py \
+            --expected build/oracle/upstream \
+            --actual build/oracle/scitepp \
+            --expected-label upstream-gtk \
+            --actual-label scitepp \
+            --allowlist tests/compat/golden/exceptions.allowlist \
+            --exceptions-doc docs/compatibility/exceptions.md \
+            --diff-dir build/oracle/diffs
+
+      - name: Compare SciTE++ headless snapshots against committed goldens
+        run: |
+          python3 tests/compat/oracle/compare_oracle.py \
+            --expected tests/compat/golden \
+            --actual build/oracle/scitepp \
+            --expected-label committed \
+            --actual-label scitepp \
+            --allowlist tests/compat/golden/exceptions.allowlist \
+            --exceptions-doc docs/compatibility/exceptions.md \
+            --diff-dir build/oracle/diffs
+
+      - name: Upload oracle diff artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-oracle-diffs
+          path: |
+            build/oracle/upstream
+            build/oracle/scitepp
+            build/oracle/diffs
+          if-no-files-found: ignore
