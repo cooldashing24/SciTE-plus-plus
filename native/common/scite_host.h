@@ -63,6 +63,7 @@ public:
   SciTEHostImpl &operator=(const SciTEHostImpl &) = delete;
 
   bool initialise();
+  void take_lua_ownership() noexcept { owns_lua_extension_ = true; }
   void set_last_error(const std::string &msg) noexcept;
   const char *last_error() const noexcept { return last_error_.c_str(); }
   PlatformBackend &backend() noexcept { return *backend_; }
@@ -167,6 +168,7 @@ protected:
   void PostOnMainThread(int cmd, Worker *pWorker) override;
 
   void Notify(SCNotification *notification) override;
+  void Trace(const char *s) override;
   void SetMenuItem(int menuNumber, int position, int itemID,
                    const GUI::gui_char *text,
                    const GUI::gui_char *mnemonic = nullptr) override;
@@ -238,6 +240,7 @@ private:
   bool has_last_cursor_ = false;
   SciteCursorStatusPayload last_cursor_{};
   std::chrono::steady_clock::time_point last_cursor_emit_{};
+  bool owns_lua_extension_ = false;
   bool initialised_ = false;
 };
 
