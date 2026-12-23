@@ -1,0 +1,17 @@
+# SciTE++ Compatibility Suite normalized language golden (python)
+id=python
+file=sample.py
+lexer=python
+exception=
+probe.comment=1
+probe.keyword=5
+probe.number=2
+probe.string=3
+fold.0=0:-
+runs.0=0-6:1
+fold.1=0:H
+runs.1=0-3:5,3-4:0,4-9:9,9-12:10
+fold.2=4:-
+runs.2=0-4:0,4-5:11,5-6:0,6-7:10,7-8:0,8-10:2
+fold.3=4:-
+runs.3=0-4:0,4-10:5,10-11:0,11-15:3

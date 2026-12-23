@@ -29,7 +29,7 @@ Defines the automated verification contract and milestone release bars for **Sci
 
 ## Initial 16-Language Lexilla Gate Matrix
 
-*(Plus `plain`/`null` baseline; exact SciTE `.properties` / Lexilla lexer names verified against `scite570.tgz` during Sprint 1 fixture creation.)*
+*(Plus `plain`/`null` baseline; verified against committed normalized golden fixtures by CTest target `lang_matrix_gate` in `tests/compat/lang_matrix_test.cpp`, with inputs under `tests/compat/fixtures/languages/`, goldens under `tests/compat/golden/languages/`, and `EXC-NNN` divergence allowlist in `tests/compat/golden/exceptions.allowlist`.)*
 
 1. C
 2. C++

@@ -1796,28 +1796,84 @@ void test_slice_12_persisted_prefs_and_indentation(const char *scite_props_dir) 
   }
 }
 
+struct CategoryResult {
+  const char *name;
+  int failures;
+  const char *note;
+};
+
+template <typename Fn>
+void run_in_category(std::map<std::string, int> &cat_failures,
+                     const char *category, Fn &&fn) {
+  const int before = g_failures;
+  fn();
+  cat_failures[category] += (g_failures - before);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   std::cout << std::unitbuf;
   const char *scite_props_dir = (argc >= 2) ? argv[1] : nullptr;
-  test_slice_1_lifecycle_and_guards();
-  test_slice_2_homes_and_properties();
-  test_slice_3_buffers_and_borrowed_events();
+  std::map<std::string, int> cat_failures = {
+      {"Configuration", 0},
+      {"Editing", 0},
+      {"Languages (16-language gate)", 0},
+      {"Application Features", 0},
+  };
+
+  run_in_category(cat_failures, "Application Features",
+                  [] { test_slice_1_lifecycle_and_guards(); });
+  run_in_category(cat_failures, "Configuration",
+                  [] { test_slice_2_homes_and_properties(); });
+  run_in_category(cat_failures, "Editing",
+                  [] { test_slice_3_buffers_and_borrowed_events(); });
   if (scite_props_dir && scite_props_dir[0] != '\0') {
-    test_slice_4_three_language_lexilla(scite_props_dir);
-    test_slice_5_find_text(scite_props_dir);
-    test_slice_6_replace_text(scite_props_dir);
-    test_slice_7_session_round_trip(scite_props_dir);
-    test_slice_8_cursor_status_events(scite_props_dir);
-    test_slice_9_commands_and_menu_state(scite_props_dir);
-    test_slice_10_abi_stubs_and_security(scite_props_dir);
-    test_slice_9_posix_jobqueue(scite_props_dir);
-    test_slice_12_persisted_prefs_and_indentation(scite_props_dir);
+    run_in_category(cat_failures, "Languages (16-language gate)",
+                    [&] { test_slice_4_three_language_lexilla(scite_props_dir); });
+    run_in_category(cat_failures, "Editing",
+                    [&] { test_slice_5_find_text(scite_props_dir); });
+    run_in_category(cat_failures, "Editing",
+                    [&] { test_slice_6_replace_text(scite_props_dir); });
+    run_in_category(cat_failures, "Application Features",
+                    [&] { test_slice_7_session_round_trip(scite_props_dir); });
+    run_in_category(cat_failures, "Editing",
+                    [&] { test_slice_8_cursor_status_events(scite_props_dir); });
+    run_in_category(cat_failures, "Application Features",
+                    [&] { test_slice_9_commands_and_menu_state(scite_props_dir); });
+    run_in_category(cat_failures, "Application Features",
+                    [&] { test_slice_10_abi_stubs_and_security(scite_props_dir); });
+    run_in_category(cat_failures, "Application Features",
+                    [&] { test_slice_9_posix_jobqueue(scite_props_dir); });
+    run_in_category(cat_failures, "Configuration",
+                    [&] { test_slice_12_persisted_prefs_and_indentation(scite_props_dir); });
   } else {
     std::cerr << "FAIL: missing scite/src properties directory argument\n";
     ++g_failures;
+    cat_failures["Configuration"] += 1;
   }
+
+  const CategoryResult summary[] = {
+      {"Configuration", cat_failures["Configuration"],
+       "homes, properties, persisted UI prefs"},
+      {"Editing", cat_failures["Editing"],
+       "buffers, find/replace, cursor status"},
+      {"Languages (16-language gate)",
+       cat_failures["Languages (16-language gate)"],
+       "3-lang baseline here; full 16+plain golden gate in lang_matrix_gate"},
+      {"Application Features", cat_failures["Application Features"],
+       "lifecycle, session, commands, exports, POSIX JobQueue"},
+  };
+
+  std::cout << "\n=== Compatibility Suite Category Summary ===\n";
+  for (const auto &c : summary) {
+    std::cout << "  " << c.name << ": "
+              << (c.failures == 0 ? "PASS" : "FAIL")
+              << (c.failures > 0 ? (" (" + std::to_string(c.failures) + ")") : "")
+              << " [" << c.note << "]\n";
+  }
+  std::cout << "  Upstream Differential Parity: SKIP "
+               "[requires Linux/GTK oracle CI job; #26]\n";
 
   if (g_failures > 0) {
     std::cerr << g_failures << " check(s) failed\n";

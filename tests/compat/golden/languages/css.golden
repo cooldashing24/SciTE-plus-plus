@@ -1,0 +1,20 @@
+# SciTE++ Compatibility Suite normalized language golden (css)
+id=css
+file=sample.css
+lexer=css
+exception=
+probe.comment=9
+probe.tag=1
+probe.property=15
+probe.string=13
+probe.value=8
+fold.0=0:-
+runs.0=0-10:9
+fold.1=0:H
+runs.1=0-5:1,5-6:5
+fold.2=1:-
+runs.2=0-11:15,11-12:5,12-13:8,13-17:13,17-18:5
+fold.3=1:-
+runs.3=0-10:6,10-11:5,11-16:8,16-17:5
+fold.4=1:-
+runs.4=0-1:5

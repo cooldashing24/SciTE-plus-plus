@@ -1,0 +1,25 @@
+# SciTE++ Compatibility Suite normalized language golden (json)
+id=json
+file=sample.json
+lexer=json
+exception=
+probe.property=4
+probe.string=2
+probe.number=1
+probe.keyword=11
+fold.0=0:H
+runs.0=0-1:8
+fold.1=1:-
+runs.1=0-2:0,2-8:4,8-9:8,9-10:0,10-17:2,17-18:8
+fold.2=1:-
+runs.2=0-2:0,2-9:4,9-10:8,10-11:0,11-13:1,13-14:8
+fold.3=1:-
+runs.3=0-2:0,2-11:4,11-12:8,12-13:0,13-17:11,17-18:8
+fold.4=1:H
+runs.4=0-2:0,2-10:4,10-11:8,11-12:0,12-13:8
+fold.5=2:-
+runs.5=0-4:0,4-8:4,8-9:8,9-10:0,10-15:11
+fold.6=2:-
+runs.6=0-2:0,2-3:8
+fold.7=1:-
+runs.7=0-1:8
